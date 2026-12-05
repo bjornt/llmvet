@@ -128,11 +128,19 @@ Rules:
 - **Must**: comments from other views are visible in the current view when
   they concern the same file, so the reviewer sees what's already been said
   about it:
-  - **Inline**, at the matching line, when the commented line's content
-    appears in the current view's version of the file (matched by content,
-    not line number, since line numbers differ between views).
-  - **At the file header** otherwise: "2 comments on this file in other
-    views", expandable to the list.
+  - **Inline**, at the translated line. Every view side is a concrete
+    version of the file (a commit, the index, or the working tree), so the
+    comment's line is translated through a line diff between the version it
+    was written on and the version shown, as Gerrit and GitHub do when
+    carrying comments forward. This is exact, also when the same line
+    content appears several times in the file.
+  - **On the removed line**, when the line exists only on the shown view's
+    old side (e.g. a later commit in the view deletes it).
+  - **At the file header** otherwise, with the reason: the line changed
+    between the two versions ("line changed since"), or it falls outside
+    the shown hunks (with its line number; expanding context reveals it
+    inline). The header reads "2 comments on this file in other views",
+    expandable to the list.
 - **Must**: other-view comments look clearly different from the current
   view's own comments: muted surface, a chip naming their view
   (`a1b2c3d`, `Staged`), collapsed to one line by default, expandable. They
@@ -574,21 +582,10 @@ Author of all commits: `Claude <agent@sandbox.invalid>`; three signed (good),
 
 - Stack order: newest at the top.
 - Comments from other views appear inline in the current view when the
-  same file is shown (3.3).
+  same file is shown, placed by translating their line through a line diff
+  between file versions, never by matching line content (3.3).
 - Approving with comments is allowed; they're delivered as notes, printed
   to stdout with the approval framing (3.4, 6).
 - The existing harness integrations don't constrain the output format (13).
 - Views never span commits and uncommitted layers; "All commits" and
   "Uncommitted" are the widest views.
-
-## 15. Open questions
-
-- When a comment from another view targets a line whose content appears
-  more than once in the file, which occurrence does it attach to?
-  Proposal: drop content matching. Every view side is a concrete file
-  version (a commit, the index, or the working tree), so translate the
-  comment's line through a line diff between the version it was written on
-  and the version shown, as Gerrit and GitHub do when carrying comments
-  forward. Line unchanged: inline at the translated line. Present only on
-  the old side: on that removed line. Changed in between, or outside the
-  shown hunks: at the file header, with the reason.
