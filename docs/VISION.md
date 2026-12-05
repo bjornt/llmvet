@@ -32,8 +32,13 @@ same UI as a threaded conversation per comment (see sections 5 and 8.6).
 surface itself: a redesigned UI, and selecting what to review: one commit, a
 range of commits, staged changes, unstaged changes. Every selection is a
 view, and comments are made in, and labelled with, the view they belong to.
-The review can be copied from the UI as well as printed to stdout. The UX
-requirements for this step are in [UX.md](UX.md).
+Views act as separate review threads: a review of a range and a review of
+one commit inside it are different conversations. The review can be copied
+from the UI as well as printed to stdout. The UX requirements for this step
+are in [UX.md](UX.md).
+
+**Build, don't adopt.** Existing tools were evaluated and llmvet continues,
+borrowing ideas from Crit and Plannotator; see [PRIOR-ART.md](PRIOR-ART.md).
 
 ## Who uses it
 

@@ -255,6 +255,11 @@ visual design:
 ### 5.3 View bar and commit details
 
 - **Must**: view name, files changed, +/−, unified/split toggle.
+- **Must**: a plain one-line description of what the view includes, e.g.
+  "4 commits a1b2c3d..e4f5a6b; uncommitted changes not included" or
+  "Unstaged changes, including 1 untracked file".
+- **Must**: in a single-commit view, previous/next commit controls (also
+  `J`/`K`, see 7).
 - **Must**: for a single-commit view, the full commit message (subject +
   body), full SHA with copy button, author and committer (name, email,
   date), parents.
