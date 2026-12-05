@@ -387,8 +387,8 @@ Unstaged: web/src/App.tsx:7 (removed line)
 > Keep this import, it's used in production builds.
 ```
 
-- **Must**: with no range and only uncommitted comments, the output stays
-  close to today's format so existing harnesses read it naturally.
+- **Must**: the prompt is printed to stdout for both Submit and Approve
+  with notes. Approve without any comments prints nothing.
 - **Must**: agent-controlled text in labels (commit subjects, paths) is
   sanitised of control characters before display or output.
 
@@ -404,6 +404,8 @@ Commit c3d4e5f (Validate token expiry before refresh): internal/auth/token.go:57
 
 - **Must**: the approval and request-changes framings are unmistakable in
   the first line, for the agent and for the reviewer reading the preview.
+  Without `--exit-code`, the first line is the only thing that tells the
+  two apart, since both exit 0.
 
 ## 7. Keyboard
 
@@ -564,22 +566,29 @@ Author of all commits: `Claude <agent@sandbox.invalid>`; three signed (good),
 - Persisting comments across llmvet runs.
 - Reviewing unchanged files / arbitrary paths.
 - Editing files or rewriting history from the UI.
+- Compatibility with the existing harness integrations (pi/oh-my-pi
+  extensions, agent skill, MCP). They aren't a constraint on this design and
+  may be updated or replaced later.
 
 ## 14. Decisions
 
 - Stack order: newest at the top.
 - Comments from other views appear inline in the current view when the
   same file is shown (3.3).
-- Approving with comments is allowed; they're delivered as notes (3.4, 6).
+- Approving with comments is allowed; they're delivered as notes, printed
+  to stdout with the approval framing (3.4, 6).
+- The existing harness integrations don't constrain the output format (13).
 - Views never span commits and uncommitted layers; "All commits" and
   "Uncommitted" are the widest views.
 
 ## 15. Open questions
 
-- How does approve-with-notes reach the agent? Today approve means exit 0
-  and empty stdout, and the harness extensions treat non-empty stdout as
-  requested changes. Options: print notes on approve and update the
-  extensions, or keep stdout empty on approve and offer notes only via Copy.
-- When an other-view comment's line content appears more than once in the
-  file, which occurrence does it attach to (nearest to its original
-  position, or the file header)?
+- When a comment from another view targets a line whose content appears
+  more than once in the file, which occurrence does it attach to?
+  Proposal: drop content matching. Every view side is a concrete file
+  version (a commit, the index, or the working tree), so translate the
+  comment's line through a line diff between the version it was written on
+  and the version shown, as Gerrit and GitHub do when carrying comments
+  forward. Line unchanged: inline at the translated line. Present only on
+  the old side: on that removed line. Changed in between, or outside the
+  shown hunks: at the file header, with the reason.

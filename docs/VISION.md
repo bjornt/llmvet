@@ -308,8 +308,10 @@ sandbox escrow; no assumptions about the harness.
 commits") and receives structured feedback; can attach a review guide
 (2.9) and replies (5.4).
 
-8.3 **Harness extensions** (pi, oh-my-pi, Claude Code, opencode) keep
-working unchanged for the no-argument case.
+8.3 **Harness extensions** (pi, oh-my-pi, Claude Code, opencode). The
+current extensions, skill, and MCP server aren't a compatibility
+constraint; they may be reworked or replaced by something better (such as
+the long-running service).
 
 8.4 **Shell pipelines.** `fetch && llmvet --exit-code @{upstream}.. && pull`
 as the sandbox gate.
