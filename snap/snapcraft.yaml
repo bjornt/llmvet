@@ -30,7 +30,6 @@ parts:
       - node/22/stable
     build-packages:
       - git
-      - make
     stage-packages:
       - git
     override-build: |
@@ -39,8 +38,11 @@ parts:
       short_hash="$(git rev-parse --short HEAD)"
       version="${base_version}-${commit_index}-g${short_hash}"
       craftctl set version="${version}"
-      make build LDFLAGS="-X main.Version=${version}"
-      make extensions
+      # Same steps as the justfile's web/build/extensions recipes, inlined
+      # because the snap build environment has no task runner.
+      ( cd web && npm install && npm run build )
+      go build "-ldflags=-X main.Version=${version}" -o bin/llmvet ./cmd/llmvet
+      ( cd share && npm install && npm run build )
       install -D -m755 bin/llmvet "${SNAPCRAFT_PART_INSTALL}/bin/llmvet"
       mkdir -p "${SNAPCRAFT_PART_INSTALL}/share/agent-skills"
       cp -r share/agent-skills/llmvet "${SNAPCRAFT_PART_INSTALL}/share/agent-skills/"

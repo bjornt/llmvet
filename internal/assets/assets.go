@@ -1,7 +1,7 @@
 // Package assets exposes the embedded frontend bundle.
 //
 // Vite writes its build output into ./dist (configured in web/vite.config.ts).
-// The dist/ directory is not checked in, so `make web` (or any equivalent
+// The dist/ directory is not checked in, so `just web` (or any equivalent
 // vite build) must run before `go build` — otherwise //go:embed will fail
 // because its pattern matches no files.
 package assets

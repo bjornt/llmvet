@@ -12,15 +12,15 @@ llmvet is a local code-review tool for LLM/agent harnesses. An agent invokes it 
 ## Build
 
 ```sh
-make web    # build frontend bundle (writes internal/assets/dist/)
-make build  # compile bin/llmvet (runs make web first; //go:embed requires dist/)
-make clean  # remove build artifacts
+just web    # build frontend bundle (writes internal/assets/dist/)
+just build  # compile bin/llmvet (runs just web first; //go:embed requires dist/)
+just clean  # remove build artifacts
 ```
 
-Node.js is required for `make web`. The Go binary is fully self-contained once built.
+Node.js is required for `just web`. The Go binary is fully self-contained once built.
 
 ## Test
 
 ```sh
-make test   # runs go test ./...
+just test   # runs go test ./...
 ```

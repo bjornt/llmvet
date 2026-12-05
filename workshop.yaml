@@ -1,0 +1,12 @@
+name: dev
+base: ubuntu@26.04
+sdks:
+  - name: node
+    channel: 24
+  - name: go
+    channel: 1.26
+  - name: just
+
+actions:
+  build: just build
+  check: just check

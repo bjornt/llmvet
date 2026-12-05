@@ -50,13 +50,13 @@ Options:
 ## Build
 
 ```
-make web    # build the frontend bundle (writes internal/assets/dist/)
-make build  # compile bin/llmvet with the bundle embedded
-make test   # run Go tests
-make clean  # remove build artifacts
+just web    # build the frontend bundle (writes internal/assets/dist/)
+just build  # compile bin/llmvet with the bundle embedded
+just test   # run Go tests
+just clean  # remove build artifacts
 ```
 
-`make build` runs `make web` first because `//go:embed` requires the vite
+`just build` runs `just web` first because `//go:embed` requires the vite
 output to exist at compile time.
 
 ## Releases
