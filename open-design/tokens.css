@@ -1,0 +1,251 @@
+/* ─────────────────────────────────────────────────────────────────────────
+ * llmvet design tokens: the linear-app design system adapted for a dense
+ * code-review tool.
+ *
+ * - Dark is linear-app's native grey ladder. Light is the same ladder in
+ *   reverse, with the accent darkened to keep its contrast.
+ * - The theme follows prefers-color-scheme unless [data-theme] is set on <html>.
+ * - App type only: 12–14px UI, 12–13px code. Emphasis comes from weight
+ *   (400 / 510 / 590), never from size.
+ * - Indigo is the only brand colour and marks comments and selection.
+ * - Added and removed lines use Okabe-Ito bluish-green and vermilion,
+ *   always paired with a +/− sign.
+ * - Every text/background pair below was checked for WCAG AA (≥ 4.5:1).
+ *   The token sheet (design-tokens.html) recomputes the ratios live.
+ * ─────────────────────────────────────────────────────────────────────── */
+
+:root {
+  /* Type: system stacks only; nothing is loaded from the network. */
+  --font-ui:   -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-display: var(--font-ui);
+  --font-body:    var(--font-ui);
+
+  --text-2xs:  11px;   /* chips, status letters, bidi badges (mono only) */
+  --text-xs:   12px;   /* labels, metadata, chips, buttons */
+  --text-sm:   13px;   /* default UI text, comment bodies */
+  --text-base: 14px;   /* view name, panel titles */
+  --code-sm:   12px;   /* SHAs, paths and numbers in chrome */
+  --code:      13px;   /* diff code */
+
+  --weight-regular: 400;
+  --weight-medium:  510;  /* Linear's signature weight, used for UI emphasis */
+  --weight-strong:  590;  /* filenames, view name; the maximum weight */
+
+  --leading-ui:   1.45;
+  --leading-code: 20px;  /* diff row height */
+  --tracking-ui:  -0.006em;
+
+  /* Spacing: 4px base. */
+  --space-0-5: 2px;
+  --space-1:   4px;
+  --space-1-5: 6px;
+  --space-2:   8px;
+  --space-3:   12px;
+  --space-4:   16px;
+  --space-5:   20px;
+  --space-6:   24px;
+  --space-8:   32px;
+
+  /* Radii */
+  --radius-xs:   4px;    /* chips, badges, word highlights */
+  --radius-sm:   6px;    /* buttons, inputs, rows */
+  --radius-md:   8px;    /* comments, popovers, file blocks */
+  --radius-lg:   12px;   /* drawers */
+  --radius-pill: 9999px;
+
+  /* Layout */
+  --header-h:  48px;
+  --viewbar-h: 76px;
+  --filehead-h: 40px;
+  --sidebar-w: 320px;
+  --sidebar-min: 260px;
+  --sidebar-max: 480px;
+  --gutter-w: 48px;
+
+  --motion-fast: 120ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ─── Dark (default; also the fallback when no preference is known) ─── */
+:root, [data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces: luminance stepping, deepest = code canvas */
+  --bg:            #08090a;   /* diff canvas */
+  --panel:         #0f1011;   /* header, sidebar, view bar */
+  --surface:       #191a1b;   /* raised: comments, popovers, composer */
+  --surface-hover: #1f2022;   /* row and button hover */
+  --surface-press: #28282c;
+
+  /* Foreground */
+  --fg:    #f7f8f8;   /* primary text */
+  --fg-2:  #d0d6e0;   /* secondary text, code base on chrome */
+  --muted: #8a8f98;   /* metadata (≥ 5:1 on every surface) */
+  --meta:  #62666d;   /* disabled + non-text only (3.4:1) */
+
+  /* Borders: semi-transparent white */
+  --border:        rgba(255, 255, 255, 0.08);
+  --border-soft:   rgba(255, 255, 255, 0.05);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  /* Accent: comments + selection only */
+  --accent:        #5e6ad2;                  /* solid button bg (white text 4.7:1) */
+  --accent-hover:  oklch(0.50 0.16 277);     /* darker, so contrast rises */
+  --accent-active: oklch(0.45 0.16 277);
+  --accent-on:     #ffffff;
+  --accent-fg:     oklch(0.72 0.15 279);     /* accent text/icons on dark (7.8:1) */
+  --accent-tint:   oklch(0.24 0.045 279);    /* selection band */
+  --accent-tint-2: oklch(0.28 0.06 279);     /* selection band hover */
+  --accent-edge:   oklch(0.62 0.16 279);     /* comment edge, strip marks */
+
+  /* Diff: Okabe-Ito bluish-green (165°) / vermilion (28°) */
+  --code-fg:     oklch(0.90 0.008 255);
+  --add-line:    oklch(0.255 0.04 165);
+  --add-word:    oklch(0.355 0.075 165);
+  --add-gutter:  oklch(0.225 0.035 165);
+  --add-sign:    oklch(0.78 0.12 165);
+  --del-line:    oklch(0.255 0.045 28);
+  --del-word:    oklch(0.36 0.09 28);
+  --del-gutter:  oklch(0.225 0.04 28);
+  --del-sign:    oklch(0.76 0.13 35);
+  --gutter-fg:   oklch(0.62 0.01 260);
+  --hunk-bg:     oklch(0.19 0.012 270);
+  --hunk-fg:     var(--muted);
+
+  /* Syntax: low chroma, avoids the accent hue */
+  --syn-keyword: oklch(0.78 0.09 245);
+  --syn-string:  oklch(0.82 0.09 85);
+  --syn-comment: oklch(0.68 0.01 260);
+  --syn-number:  oklch(0.80 0.10 50);
+  --syn-func:    oklch(0.86 0.07 200);
+  --syn-type:    oklch(0.82 0.07 300);
+
+  /* Attention / untrusted */
+  --warn-fg:     oklch(0.82 0.13 80);
+  --warn-bg:     oklch(0.25 0.045 80);
+  --warn-border: oklch(0.45 0.08 80 / 0.6);
+
+  /* Neutral for other-view and outdated comments */
+  --other-bg:  oklch(0.20 0.004 260);
+  --other-fg:  oklch(0.80 0.008 260);
+  --chip-bg:   oklch(0.26 0.006 260);
+
+  /* Status */
+  --success: #27a644;   /* connection dot only, never diff lines */
+  --danger:  oklch(0.72 0.15 25);
+
+  --shadow-inset: inset 0 0 12px rgba(0, 0, 0, 0.2);
+  --shadow-pop:   0 0 0 1px rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.5);
+  --focus-ring:   0 0 0 2px var(--bg), 0 0 0 4px var(--accent-fg);
+}
+
+/* ─── Light: the same steps reversed ─── */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --bg:            oklch(1 0 0);
+    --panel:         oklch(0.982 0.002 250);
+    --surface:       oklch(1 0 0);
+    --surface-hover: oklch(0.955 0.003 250);
+    --surface-press: oklch(0.93 0.004 250);
+    --fg:    oklch(0.19 0.006 260);
+    --fg-2:  oklch(0.33 0.01 260);
+    --muted: oklch(0.48 0.012 260);
+    --meta:  oklch(0.66 0.01 260);
+    --border:        rgba(0, 0, 0, 0.09);
+    --border-soft:   rgba(0, 0, 0, 0.055);
+    --border-strong: rgba(0, 0, 0, 0.16);
+    --accent:        oklch(0.52 0.16 277);
+    --accent-hover:  oklch(0.46 0.17 277);
+    --accent-active: oklch(0.42 0.17 277);
+    --accent-on:     #ffffff;
+    --accent-fg:     oklch(0.48 0.17 277);
+    --accent-tint:   oklch(0.94 0.03 279);
+    --accent-tint-2: oklch(0.91 0.045 279);
+    --accent-edge:   oklch(0.56 0.17 277);
+    --code-fg:     oklch(0.24 0.008 260);
+    --add-line:    oklch(0.955 0.03 165);
+    --add-word:    oklch(0.86 0.075 165);
+    --add-gutter:  oklch(0.925 0.04 165);
+    --add-sign:    oklch(0.47 0.10 165);
+    --del-line:    oklch(0.955 0.025 28);
+    --del-word:    oklch(0.87 0.065 28);
+    --del-gutter:  oklch(0.925 0.035 28);
+    --del-sign:    oklch(0.50 0.15 32);
+    --gutter-fg:   oklch(0.50 0.01 260);
+    --hunk-bg:     oklch(0.965 0.008 270);
+    --hunk-fg:     var(--muted);
+    --syn-keyword: oklch(0.45 0.14 255);
+    --syn-string:  oklch(0.47 0.10 75);
+    --syn-comment: oklch(0.50 0.01 260);
+    --syn-number:  oklch(0.48 0.13 45);
+    --syn-func:    oklch(0.43 0.09 215);
+    --syn-type:    oklch(0.45 0.13 305);
+    --warn-fg:     oklch(0.47 0.11 70);
+    --warn-bg:     oklch(0.96 0.04 85);
+    --warn-border: oklch(0.75 0.10 80 / 0.7);
+    --other-bg:  oklch(0.965 0.003 260);
+    --other-fg:  oklch(0.38 0.01 260);
+    --chip-bg:   oklch(0.91 0.005 260);
+    --success: oklch(0.55 0.14 150);
+    --danger:  oklch(0.52 0.18 27);
+    --shadow-inset: inset 0 0 12px rgba(0, 0, 0, 0.04);
+    --shadow-pop:   0 0 0 1px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(20, 22, 30, 0.12);
+    --focus-ring:   0 0 0 2px var(--bg), 0 0 0 4px var(--accent-fg);
+  }
+}
+
+/* Explicit light (manual toggle, or the forced light screen) */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg:            oklch(1 0 0);
+  --panel:         oklch(0.982 0.002 250);
+  --surface:       oklch(1 0 0);
+  --surface-hover: oklch(0.955 0.003 250);
+  --surface-press: oklch(0.93 0.004 250);
+  --fg:    oklch(0.19 0.006 260);
+  --fg-2:  oklch(0.33 0.01 260);
+  --muted: oklch(0.48 0.012 260);
+  --meta:  oklch(0.66 0.01 260);
+  --border:        rgba(0, 0, 0, 0.09);
+  --border-soft:   rgba(0, 0, 0, 0.055);
+  --border-strong: rgba(0, 0, 0, 0.16);
+  --accent:        oklch(0.52 0.16 277);
+  --accent-hover:  oklch(0.46 0.17 277);
+  --accent-active: oklch(0.42 0.17 277);
+  --accent-on:     #ffffff;
+  --accent-fg:     oklch(0.48 0.17 277);
+  --accent-tint:   oklch(0.94 0.03 279);
+  --accent-tint-2: oklch(0.91 0.045 279);
+  --accent-edge:   oklch(0.56 0.17 277);
+  --code-fg:     oklch(0.24 0.008 260);
+  --add-line:    oklch(0.955 0.03 165);
+  --add-word:    oklch(0.86 0.075 165);
+  --add-gutter:  oklch(0.925 0.04 165);
+  --add-sign:    oklch(0.47 0.10 165);
+  --del-line:    oklch(0.955 0.025 28);
+  --del-word:    oklch(0.87 0.065 28);
+  --del-gutter:  oklch(0.925 0.035 28);
+  --del-sign:    oklch(0.50 0.15 32);
+  --gutter-fg:   oklch(0.50 0.01 260);
+  --hunk-bg:     oklch(0.965 0.008 270);
+  --hunk-fg:     var(--muted);
+  --syn-keyword: oklch(0.45 0.14 255);
+  --syn-string:  oklch(0.47 0.10 75);
+  --syn-comment: oklch(0.50 0.01 260);
+  --syn-number:  oklch(0.48 0.13 45);
+  --syn-func:    oklch(0.43 0.09 215);
+  --syn-type:    oklch(0.45 0.13 305);
+  --warn-fg:     oklch(0.47 0.11 70);
+  --warn-bg:     oklch(0.96 0.04 85);
+  --warn-border: oklch(0.75 0.10 80 / 0.7);
+  --other-bg:  oklch(0.965 0.003 260);
+  --other-fg:  oklch(0.38 0.01 260);
+  --chip-bg:   oklch(0.91 0.005 260);
+  --success: oklch(0.55 0.14 150);
+  --danger:  oklch(0.52 0.18 27);
+  --shadow-inset: inset 0 0 12px rgba(0, 0, 0, 0.04);
+  --shadow-pop:   0 0 0 1px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(20, 22, 30, 0.12);
+  --focus-ring:   0 0 0 2px var(--bg), 0 0 0 4px var(--accent-fg);
+}

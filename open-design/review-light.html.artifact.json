@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "kind": "html",
+  "title": "review-light.html",
+  "entry": "review-light.html",
+  "renderer": "html",
+  "status": "complete",
+  "exports": [
+    "html",
+    "pdf",
+    "zip"
+  ],
+  "createdAt": "2026-12-06T11:41:14.569Z",
+  "updatedAt": "2026-12-06T11:41:14.569Z",
+  "metadata": {
+    "inferred": true,
+    "reconciled": true
+  }
+}

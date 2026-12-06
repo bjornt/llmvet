@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "kind": "html",
+  "title": "design-tokens.html",
+  "entry": "design-tokens.html",
+  "renderer": "html",
+  "status": "complete",
+  "exports": [
+    "html",
+    "pdf",
+    "zip"
+  ],
+  "createdAt": "2026-12-06T11:40:04.724Z",
+  "updatedAt": "2026-12-06T11:40:04.724Z",
+  "metadata": {
+    "inferred": true,
+    "reconciled": true
+  }
+}

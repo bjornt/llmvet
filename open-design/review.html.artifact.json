@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "kind": "html",
+  "title": "review.html",
+  "entry": "review.html",
+  "renderer": "html",
+  "status": "complete",
+  "exports": [
+    "html",
+    "pdf",
+    "zip"
+  ],
+  "createdAt": "2026-12-06T11:35:04.243Z",
+  "updatedAt": "2026-12-06T11:35:04.243Z",
+  "metadata": {
+    "inferred": true,
+    "reconciled": true
+  }
+}

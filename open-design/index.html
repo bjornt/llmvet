@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llmvet: design pass 1</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+body { margin: 0; background: var(--bg); color: var(--fg-2); font: var(--text-sm)/var(--leading-ui) var(--font-ui); -webkit-font-smoothing: antialiased; }
+main { max-width: 720px; margin: 0 auto; padding: 64px 24px; }
+h1 { margin: 0 0 4px; color: var(--fg); font-size: var(--text-base); font-weight: var(--weight-strong); }
+p { margin: 0 0 24px; color: var(--muted); font-size: var(--text-xs); }
+a { display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel); color: var(--fg); text-decoration: none; margin-bottom: 8px; }
+a:hover { background: var(--surface-hover); }
+a:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+a b { font-weight: var(--weight-medium); }
+a span { grid-column: 1; color: var(--muted); font-size: var(--text-xs); }
+a code { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-family: var(--font-mono); font-size: var(--code-sm); color: var(--muted); }
+</style>
+</head>
+<body>
+<main data-od-id="launcher">
+  <h1>llmvet review UI: pass 1</h1>
+  <p>Token sheet and the main review screen (UX.md §12, deliverable 1). Designed for 1440×900; works down to 1280×720.</p>
+  <a href="design-tokens.html" data-od-id="link-tokens"><b>Design tokens</b><span>Colour for both themes, diff colours, type, spacing, radii, with live contrast ratios</span><code>design-tokens.html</code></a>
+  <a href="review-dark.html" data-od-id="link-review-dark"><b>Main review: dark</b><span>a1b2c3d–e4f5a6b (4 commits), unified layout</span><code>review-dark.html</code></a>
+  <a href="review-light.html" data-od-id="link-review-light"><b>Main review: light</b><span>The same screen in the derived light theme</span><code>review-light.html</code></a>
+  <a href="review.html" data-od-id="link-review-system"><b>Main review: follows system</b><span>Uses the OS theme by default; the header button switches between system, light and dark</span><code>review.html</code></a>
+</main>
+</body>
+</html>
