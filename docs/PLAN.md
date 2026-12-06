@@ -1107,9 +1107,9 @@ is single-file HTML with vendored React and Babel, built for previews.
 ```mermaid
 flowchart LR
   Brief["UX.md §1–12<br/>+ sample data"] --> OD["Open Design<br/>linear-app, §8.1 adjustments"]
-  OD --> Proto["Prototypes per deliverable<br/>docs/design/*.html + PNG"]
+  OD --> Proto["Prototypes per deliverable<br/>open-design/*.html"]
   OD --> Tokens["Token sheet<br/>colour, type, spacing, radii"]
-  Tokens --> CSS["web/src/theme/tokens.css<br/>+ tailwind.config.js"]
+  Tokens --> CSS["web/src/theme/tokens.css<br/>from open-design/tokens.css"]
   Proto --> React["React components"]
   CSS --> React
   React --> Demo["llmvet serve --demo<br/>same sample data"]
@@ -1118,16 +1118,26 @@ flowchart LR
 
 1. **Brief**: UX.md §1–12 including the sample data (§12), with `linear-app`
    and the §8.1 adjustments.
-2. **Output kept in the repository**: one prototype per deliverable in
-   `docs/design/` (the HTML, plus a PNG per theme), and the token sheet.
-   These are the reference for implementation and later review.
-3. **Tokens first**: the token sheet becomes CSS custom properties in
-   `web/src/theme/tokens.css`, one block per theme. `tailwind.config.js`
-   maps its colours, type scale, spacing and radii to those variables
-   (`rgb(var(--surface-1) / <alpha-value>)`), so components use Tailwind
-   utilities and never raw colours. Today's hard-coded `slate`, `blue`,
-   `green` and `red` classes and the CSS in `index.css` are replaced.
-4. **Components** are written against the prototypes.
+2. **Output kept in the repository**: the prototypes and the token sheet
+   in `open-design/`; `index.html` links every screen. Review screens have
+   a theme toggle in their header, and the component sheets show both
+   themes side by side, so no PNGs are kept. `open-design/review-data.js`
+   is the canonical sample data. These are the reference for
+   implementation and later review.
+3. **Tokens first**: `open-design/tokens.css` becomes
+   `web/src/theme/tokens.css`, one block per theme, following
+   `prefers-color-scheme` unless `data-theme` is set. The dark theme uses
+   hex values and the light theme `oklch()`, so Tailwind 3's
+   `<alpha-value>` channel pattern doesn't apply: `tailwind.config.js` maps
+   colours to plain `var(--bg)`, `var(--accent)` and so on, and
+   translucent fills use the explicit tint tokens the design defines
+   (e.g. `--accent-tint`) instead of opacity modifiers. Type scale,
+   spacing, radii and layout sizes map the same way. Components use
+   Tailwind utilities and never raw colours. Today's hard-coded `slate`,
+   `blue`, `green` and `red` classes and the CSS in `index.css` are
+   replaced.
+4. **Components** are written against the prototypes. `open-design/review.css`
+   and the prototype scripts are reference, not code to copy.
 5. **Comparison**: `llmvet serve --demo` (8.10) serves the same sample data,
    so the implemented UI and the prototypes can be compared screen by
    screen, in both themes.
@@ -1150,7 +1160,7 @@ is possible later; it isn't needed to match the design's density.
 
   | Parameter | Meaning | Default |
   |---|---|---|
-  | `v` | View string (2.3) | Unstaged + Staged when non-empty, else the whole commit run, else the newest commit |
+  | `v` | View string (2.3) | With a range: all commits in the range, or Uncommitted when the range has no commits. Without a range: Uncommitted, or the newest commit when there are no uncommitted changes |
   | `file` | File to scroll to | first file |
   | `layout` | `unified` or `split` | `unified` |
   | `ws` | `ignore` to ignore whitespace | off |
@@ -1381,11 +1391,13 @@ function fromView(rows: Row[], view: string): Selection | "not_in_stack";
 ### 8.10 Demo and development
 
 - **`llmvet serve --demo`** starts the daemon with one extra in-memory
-  review backed by a fake `Source` holding the UX.md §12 sample data:
-  four commits (one unsigned), staged, unstaged and untracked changes, plus
-  a hostile-names file and a bidi line for 7.8. The demo review is never
-  persisted. It's the shared fixture for design comparison, screenshots
-  and frontend development without a repository.
+  review backed by a fake `Source` holding the sample data from
+  `open-design/review-data.js` (UX.md §12 plus the additions made during
+  design): four commits (one unsigned), staged, unstaged and untracked
+  changes including a symlink and a binary file, plus a hostile-names file
+  and a bidi line for 7.8. The demo review is never persisted. It's the
+  shared fixture for design comparison, screenshots and frontend
+  development without a repository.
 - **Development**: `npm run dev` with Vite's proxy forwarding `/api` to the
   daemon. The daemon accepts the Vite origin only when started with
   `--dev-origin http://localhost:5173`, a flag that warns on start.
@@ -1426,10 +1438,15 @@ can start once phase 2's output contract (6.1–6.4) is stable.
 
 ### 9.2 Phase 0: design
 
-- Open Design prototypes for UX.md §12 deliverables 1–13 and the token
-  sheet, saved in `docs/design/` (8.1).
+- Open Design prototypes for UX.md §12 deliverables 1–12, the extra states
+  and the token sheet, in `open-design/` (8.1).
 - **Done when**: every deliverable exists in both themes, and the tokens
   meet WCAG AA for text and diff backgrounds (UX.md §9).
+- **Status: done** (commit `d29f715`). Every review screen has a theme
+  toggle, and the sheets show both themes. The token sheet's 68 computed
+  pairs all pass, except `--meta` at 3.45:1 (dark) and 3.11:1 (light), which
+  is used only for separators, disabled controls and dashed markers, where
+  3:1 applies.
 
 ### 9.3 Phase 1: repository model and hardening (release 0.4.x)
 

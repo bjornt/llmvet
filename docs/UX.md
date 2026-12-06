@@ -563,7 +563,8 @@ author names, file names, file contents.
 
 ## 12. Design deliverables
 
-Screens/states to design, using the sample data below:
+Screens/states to design, using the sample data below. The designs are in
+`open-design/`; open `index.html` there for the list of screens.
 
 1. Main review: multi-commit view selected, unified layout, a few inline
    comments, one other-view comment shown inline (collapsed) and one at a
@@ -587,6 +588,13 @@ Screens/states to design, using the sample data below:
     agent container.
 13. Design tokens: colour (both themes), type scale, spacing, radii, diff
     colours.
+14. Added during design, from requirements elsewhere: the "selection no
+    longer exists" banner and stacked banners (5.8), a view not loaded
+    while the client is disconnected (5.9), loading skeletons and a Git
+    error (5.9), attention states: the `.gitattributes` warning, a bidi
+    badge with gutter marker, control-character badges in a commit subject
+    (5.1, 10), the empty review list (5.10) and the sign-in page
+    (PLAN.md §4.1).
 
 ### Sample data
 
@@ -604,6 +612,12 @@ Uncommitted: Staged `docs/auth.md` (+12 −2); Unstaged
 `internal/auth/token.go` (+5 −1) and untracked `scratch/notes.txt` (+20).
 Author of all commits: `Claude <agent@sandbox.invalid>`; three signed (good),
 `b2c3d4e` unsigned.
+
+Added during design, and canonical in `open-design/review-data.js`: an
+untracked symlink `scratch/current → ../docs/auth.md` and an untracked
+binary `scratch/diagram.png` (48 KB) in Unstaged; a new commit `f6a7b8c`
+"Handle refresh errors" arriving during the review; the review's comments
+and overall comment; and the review list rows.
 
 ## 13. Out of scope for this step
 
@@ -633,3 +647,7 @@ Author of all commits: `Claude <agent@sandbox.invalid>`; three signed (good),
 - The existing harness integrations don't constrain the output format (13).
 - Views never span commits and uncommitted layers; "All commits" and
   "Uncommitted" are the widest views.
+- Default view on open: with a range, all commits in the range (or
+  Uncommitted when the range has no commits); without a range,
+  Uncommitted (or the newest commit when nothing is uncommitted). Details
+  in PLAN.md §8.2.
