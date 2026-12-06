@@ -10,11 +10,15 @@ slip), **Could** (nice to have, design space for it is welcome).
 
 ## 1. Context
 
-llmvet is a local code-review tool for work done by LLM coding agents. An
-agent (or the developer) runs `llmvet`; a browser tab opens on
-`127.0.0.1`; the reviewer reads the changes, leaves inline comments, and
-then either **submits** the review (the comments become a prompt the agent
-reads) or **approves** it (no changes needed).
+llmvet is a local code-review tool for work done by LLM coding agents. A
+long-running llmvet service on the reviewer's machine serves the review UI
+at a fixed address (`http://127.0.0.1:7417`). An agent (or the developer)
+runs `llmvet` in the repository, possibly inside a container; the review
+appears in the UI; the reviewer reads the changes, leaves inline comments,
+and then either **submits** the review (the comments become a prompt the
+agent reads) or **approves** it (no changes needed). Several reviews, from
+several repositories and agents, can be open at once. The architecture is
+in [PLAN.md](PLAN.md) §1.
 
 ### What the UI is today
 
@@ -101,7 +105,7 @@ the layer below the selection to the top of the selection.
 | Selection | View name in UI | Diff |
 |---|---|---|
 | One commit | `a1b2c3d Add OAuth callback handler` | commit vs its first parent |
-| Contiguous commits | `a1b2c3d..e4f5a6b (3 commits)` | parent of oldest → newest |
+| Contiguous commits | `a1b2c3d–e4f5a6b (3 commits)` | parent of oldest → newest |
 | Staged | `Staged` | HEAD → index |
 | Unstaged | `Unstaged` | index → working tree + untracked |
 | Staged + Unstaged | `Uncommitted` | HEAD → working tree + untracked |
@@ -159,14 +163,16 @@ Rules:
 
 ### 3.4 The review
 
-One review per llmvet run, containing all comments across all views, plus
-an optional overall comment. Ending the review means:
+One review per `llmvet` invocation, containing all comments across all
+views, plus an optional overall comment. Ending the review means:
 
 - **Submit**: request changes; the comments go to the agent to act on.
 - **Approve**: accept the work. Comments are allowed and are delivered as
   notes that don't require changes (not every comment is a defect: a
   question, an observation for later, praise).
-- Closing the tab: abort.
+- **Discard**: abort the review explicitly. Closing the tab does nothing:
+  the review stays open in the service and can be reopened from the review
+  list (5.10).
 
 The text the agent receives is the **review prompt**; its framing differs
 between Submit and Approve (6).
@@ -189,7 +195,7 @@ visual design:
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ llmvet · payments-api · agent/oauth-refresh · main..HEAD         [Review (7)]│
 ├────────────────────┬─────────────────────────────────────────────────────────┤
-│ STACK              │ View: a1b2c3d..e4f5a6b (4 commits)    7 files +245 −16  │
+│ STACK              │ View: a1b2c3d–e4f5a6b (4 commits)     7 files +245 −16  │
 │ ○ Unstaged    +25  │ [Unified|Split]  [Whitespace]  [Expand all]             │
 │ ○ Staged      +12  ├─────────────────────────────────────────────────────────┤
 │ ─ HEAD ─────────── │ ┌ Commits in this view ───────────────────────────────┐ │
@@ -224,8 +230,10 @@ visual design:
 - **Must**: the primary action "Review" with comment count, opening the
   review panel (5.6). Submit/Approve live there, not as two equal buttons in
   the header; approving by accident is too easy today.
-- **Should**: a connection/liveness indicator (the server may be gone if the
-  agent's process died).
+- **Must**: where the review's data comes from and whether it's live: the
+  client's host label (e.g. `sandbox-oauth-1` or `host`), whether that
+  client is trusted (on the reviewer's host) or runs in the agent's
+  environment, and connected / disconnected.
 - **Should**: warnings area for things that need attention regardless of
   view (e.g. "`.gitattributes` changed in this range", "3 comments are
   outdated").
@@ -256,7 +264,7 @@ visual design:
 
 - **Must**: view name, files changed, +/−, unified/split toggle.
 - **Must**: a plain one-line description of what the view includes, e.g.
-  "4 commits a1b2c3d..e4f5a6b; uncommitted changes not included" or
+  "4 commits a1b2c3d–e4f5a6b; uncommitted changes not included" or
   "Unstaged changes, including 1 untracked file".
 - **Must**: in a single-commit view, previous/next commit controls (also
   `J`/`K`, see 7).
@@ -370,16 +378,37 @@ running, or the developer commits).
 - **Must**: selected view has no file changes (e.g. empty commit).
 - **Must**: loading skeletons for stack and diff (not a blank page with
   "Loading diff...").
-- **Must**: server unreachable (process ended): persistent banner, comments
-  kept on screen, Copy review still works from the browser's state.
+- **Must**: client disconnected (the agent's `llmvet` process or its
+  container is gone): persistent banner; comments and views already loaded
+  stay readable and commentable; views never loaded show as unavailable;
+  Submit/Approve/Copy still work, and the agent receives the result if it
+  reconnects.
+- **Must**: service unreachable (the daemon itself stopped): persistent
+  banner, comments kept on screen; nothing is lost, since the service
+  persists the review.
 - **Must**: Git error (e.g. invalid range): readable message with the
   failing command's summary.
+
+### 5.10 Review list (home page)
+
+- **Must**: the UI's root lists every review: repository, branch, scope,
+  client host label and trust, state (open, disconnected, finished,
+  discarded), comment count, when it was opened. Open reviews first, newest
+  first.
+- **Must**: each review has a stable URL (`/r/<id>`); a client prints it, and
+  a bookmarked or reloaded tab returns to the same review.
+- **Should**: a new review arriving while the list is open appears without a
+  reload, highlighted.
+- **Should**: finished reviews are read-only and show the text that was
+  sent, with Copy.
+- **Could**: a browser notification or tab-title count when a new review
+  arrives.
 
 ## 6. Review prompt format (what Copy and stdout produce)
 
 The UI shows and copies exactly what goes to stdout. Each comment is
-prefixed with its view so the agent can map it. Illustrative, final wording
-is an implementation decision:
+prefixed with its view so the agent can map it. Illustrative; the exact
+format is in [PLAN.md](PLAN.md) §6.3:
 
 ```text
 The reviewer left the following comments on your changes. Address each one, then re-run the review.
@@ -390,7 +419,7 @@ Overall:
 Commit a1b2c3d (Add OAuth callback handler): internal/auth/callback.go:42 (added line)
 > Why not reuse validateToken()?
 
-Commits a1b2c3d..e4f5a6b: internal/auth/token.go:10-14 (added lines)
+Commits a1b2c3d^..e4f5a6b (4 commits): internal/auth/token.go:10-14 (added lines)
 > This block duplicates the helper in util.go.
 
 Staged: docs/notes.md:3 (added line)
@@ -529,7 +558,8 @@ author names, file names, file contents.
   no dependency on a heavy component library.
 - Served locally from the Go binary; no web fonts or assets from the
   network. Use system font stacks or fonts small enough to embed.
-- Single page; state in the URL (view, file, layout) so reload works.
+- Single page; state in the URL (review, view, file, layout) so reload
+  works.
 
 ## 12. Design deliverables
 
@@ -548,10 +578,14 @@ Screens/states to design, using the sample data below:
 7. Approve with notes: button state and preview with the approval framing.
 8. End states: changes requested (with prompt and Copy), approved, approved
    with notes (with prompt and Copy).
-9. Live update banner ("This view changed") and server-gone banner.
+9. Live update banner ("This view changed"), client-disconnected banner,
+   and service-unreachable banner.
 10. Empty states: nothing to review; empty commit.
 11. Keyboard shortcut overlay.
-12. Design tokens: colour (both themes), type scale, spacing, radii, diff
+12. Review list (home page) with open, disconnected and finished reviews
+    from two repositories, one from a trusted host client and one from an
+    agent container.
+13. Design tokens: colour (both themes), type scale, spacing, radii, diff
     colours.
 
 ### Sample data
@@ -576,7 +610,9 @@ Author of all commits: `Claude <agent@sandbox.invalid>`; three signed (good),
 - Sending reviews to the agent directly and receiving replies (the
   long-running service in VISION.md); design should not preclude a future
   threaded reply under each comment.
-- Persisting comments across llmvet runs.
+- Review rounds: carrying comments from one review into the next review of
+  the same branch. (Within one review, comments persist across reloads and
+  service restarts.)
 - Reviewing unchanged files / arbitrary paths.
 - Editing files or rewriting history from the UI.
 - Compatibility with the existing harness integrations (pi/oh-my-pi
@@ -586,6 +622,9 @@ Author of all commits: `Claude <agent@sandbox.invalid>`; three signed (good),
 ## 14. Decisions
 
 - Stack order: newest at the top.
+- Range notation: the UI writes a run of commits as `a1b2c3d–e4f5a6b
+  (4 commits)`, inclusive of both ends; the prompt uses the exact Git
+  range `a1b2c3d^..e4f5a6b` so the agent can't misread it.
 - Comments from other views appear inline in the current view when the
   same file is shown, placed by translating their line through a line diff
   between file versions, never by matching line content (3.3).

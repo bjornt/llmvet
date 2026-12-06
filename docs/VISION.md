@@ -37,6 +37,13 @@ one commit inside it are different conversations. The review can be copied
 from the UI as well as printed to stdout. The UX requirements for this step
 are in [UX.md](UX.md).
 
+**An always-running service.** llmvet becomes a daemon on the reviewer's
+host with a fixed address for the UI. The `llmvet` command run by the agent
+is a client: it reads the repository and answers the service's requests,
+so the agent can work inside a container while reviews always appear at the
+same place. This is also the foundation for the conversation above. See
+[PLAN.md](PLAN.md) §1.
+
 **Build, don't adopt.** Existing tools were evaluated and llmvet continues,
 borrowing ideas from Crit and Plannotator; see [PRIOR-ART.md](PRIOR-ART.md).
 
