@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "kind": "html",
+  "title": "review-state-changed.html",
+  "entry": "review-state-changed.html",
+  "renderer": "html",
+  "status": "complete",
+  "exports": [
+    "html",
+    "pdf",
+    "zip"
+  ],
+  "createdAt": "2026-12-06T17:48:49.916Z",
+  "updatedAt": "2026-12-06T17:48:49.916Z",
+  "metadata": {
+    "inferred": true,
+    "reconciled": true
+  }
+}

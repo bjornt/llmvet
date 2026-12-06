@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "kind": "html",
+  "title": "stack-states.html",
+  "entry": "stack-states.html",
+  "renderer": "html",
+  "status": "complete",
+  "exports": [
+    "html",
+    "pdf",
+    "zip"
+  ],
+  "createdAt": "2026-12-06T12:39:21.372Z",
+  "updatedAt": "2026-12-06T12:39:21.372Z",
+  "metadata": {
+    "inferred": true,
+    "reconciled": true
+  }
+}

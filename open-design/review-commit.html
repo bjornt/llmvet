@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-theme-locked>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>a1b2c3d–e4f5a6b · payments-api · llmvet</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="review.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></symbol>
+  <symbol id="i-chev-d" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></symbol>
+  <symbol id="i-chev-u" viewBox="0 0 16 16"><path d="M4 10l4-4 4 4"/></symbol>
+  <symbol id="i-link" viewBox="0 0 16 16"><path d="M6.8 9.2l2.4-2.4"/><path d="M8.6 4.6l.9-.9a2.6 2.6 0 013.7 3.7l-.9.9"/><path d="M7.4 11.4l-.9.9a2.6 2.6 0 01-3.7-3.7l.9-.9"/></symbol>
+  <symbol id="i-binary" viewBox="0 0 16 16"><path d="M4 1.8h5.5L12.5 5v9.2H4z"/><path d="M9.5 1.8V5h3"/><path d="M6.3 8v3.5M9.7 8.2a.9 1.6 0 100 3.2.9 1.6 0 100-3.2z"/></symbol>
+  <symbol id="i-sig-bad" viewBox="0 0 16 16"><path d="M8 1.8l5 2v4c0 3-2.2 5.3-5 6.4-2.8-1.1-5-3.4-5-6.4v-4z"/><path d="M6.2 6.2l3.6 3.6M9.8 6.2L6.2 9.8"/></symbol>
+  <symbol id="i-sig-unknown" viewBox="0 0 16 16"><path d="M8 1.8l5 2v4c0 3-2.2 5.3-5 6.4-2.8-1.1-5-3.4-5-6.4v-4z"/><path d="M6.6 6.4a1.5 1.5 0 112.1 1.4c-.5.2-.7.6-.7 1.1M8 10.9v.2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.8M8 5v.2"/></symbol>
+  <symbol id="i-comment" viewBox="0 0 16 16"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></symbol>
+  <symbol id="i-sig" viewBox="0 0 16 16"><path d="M8 1.8l5 2v4c0 3-2.2 5.3-5 6.4-2.8-1.1-5-3.4-5-6.4v-4z"/><path d="M5.8 8l1.6 1.6 3-3.2"/></symbol>
+  <symbol id="i-nosig" viewBox="0 0 16 16"><path d="M8 1.8l5 2v4c0 3-2.2 5.3-5 6.4-2.8-1.1-5-3.4-5-6.4v-4z" stroke-dasharray="2 2"/><path d="M5.8 8h4.4"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3V2.5h-8v8H3"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2l6.3 11H1.7z"/><path d="M8 6.5v3M8 11.5v.2"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 1.8l5 2v4c0 3-2.2 5.3-5 6.4-2.8-1.1-5-3.4-5-6.4v-4z"/><path d="M8 5.5v3.2M8 10.6v.2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2l3.3 3.3"/></symbol>
+  <symbol id="i-tree" viewBox="0 0 16 16"><path d="M3 3h4M5 3v9.5h3M5 8h3"/><rect x="9" y="6.5" width="4.5" height="3" rx=".8"/><rect x="9" y="11" width="4.5" height="3" rx=".8"/></symbol>
+  <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.2M2.5 8h.2M2.5 12h.2"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13 9.5A5.5 5.5 0 016.5 3a5.5 5.5 0 106.5 6.5z"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="1.2"/><path d="M6 13.5h4M8 11v2.5"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M3.5 8h9M9 4.5L12.5 8 9 11.5"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 16 16"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 16 16"><path d="M10.5 3l2.5 2.5L6 12.5H3.5V10z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 9h5.8l.6-9"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 2.5-2 3-7 4"/></symbol>
+  <symbol id="i-key" viewBox="0 0 16 16"><rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 7h.2M6.5 7h.2M9 7h.2M11.5 7h.2M5 9.5h6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></symbol>
+  <symbol id="i-history" viewBox="0 0 16 16"><path d="M2.8 8a5.2 5.2 0 101.5-3.7"/><path d="M2.5 2.8v2.4h2.4"/><path d="M8 5.2V8l2 1.3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-reload" viewBox="0 0 16 16"><path d="M13 8a5 5 0 11-1.5-3.6"/><path d="M13 2.5v3h-3"/></symbol>
+  <symbol id="i-unplug" viewBox="0 0 16 16"><path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2.5a3.5 3.5 0 01-7 0z"/><path d="M8 11.5V14"/><path d="M2.5 2.5l11 11"/></symbol>
+  <symbol id="i-cloud-off" viewBox="0 0 16 16"><path d="M4.6 6.2A3.3 3.3 0 004.5 12.5h7.2"/><path d="M6.8 4.1a3.8 3.8 0 015.9 3.2 2.6 2.6 0 011.5 4.2"/><path d="M2.5 2.5l11 11"/></symbol>
+  <symbol id="i-git" viewBox="0 0 16 16"><circle cx="4.5" cy="4" r="1.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="8" r="1.5"/><path d="M4.5 5.5v5M10 8H7.5a3 3 0 01-3-3"/></symbol>
+  <symbol id="i-empty" viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="10" rx="1.5" stroke-dasharray="2 1.6"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 18 18"><rect x="1.5" y="1.5" width="15" height="15" rx="4" fill="none"/><path d="M5 6.5h8" /><path d="M9 9.5v5M6.5 12h5" /></symbol>
+</svg>
+
+<div class="app" data-od-id="review-app">
+  <header class="app-header" data-od-id="app-header">
+    <div class="brand" data-od-id="brand"><svg class="i" viewBox="0 0 18 18" style="stroke:var(--accent-fg)"><use href="#i-mark"/></svg>llmvet</div>
+    <nav class="crumbs" aria-label="Review context" data-od-id="review-context">
+      <span class="sep">/</span>
+      <span class="crumb repo" title="~/src/payments-api">payments-api</span>
+      <span class="crumb"><svg class="i sm muted"><use href="#i-branch"/></svg><span class="mono">agent/oauth-refresh</span></span>
+      <span class="crumb" title="Invoked as: llmvet main..">scope <span class="mono scope">main..</span></span>
+    </nav>
+    <span class="source" data-od-id="source-badge" title="Client sandboxes runs in the agent's environment. Everything it sends is untrusted.">
+      <svg class="i sm"><use href="#i-shield"/></svg>sandboxes · untrusted
+      <span class="conn"><span class="dot" aria-hidden="true"></span>connected</span>
+    </span>
+    <div class="warnings" data-od-id="warnings">
+      <button class="btn quiet" id="warnBtn" aria-haspopup="true" aria-expanded="false"><svg class="i sm"><use href="#i-warn"/></svg>3 need attention<svg class="i sm muted"><use href="#i-chev-d"/></svg></button>
+      <div class="popover" id="warnPop" role="menu" hidden></div>
+    </div>
+    <div class="spacer"></div>
+    <button class="btn icon quiet" id="themeBtn" aria-label="Theme: system" title="Theme: system"><svg class="i"><use href="#i-monitor"/></svg></button>
+    <button class="btn icon quiet" id="keysBtn" aria-haspopup="dialog" aria-label="Keyboard shortcuts (?)" title="Keyboard shortcuts  ?"><svg class="i"><use href="#i-key"/></svg></button>
+    <button class="btn btn-primary" id="reviewBtn" data-od-id="review-button" aria-haspopup="dialog" title="Open review panel  R">Review <span class="count" id="reviewCount">7</span></button>
+  </header>
+
+  <div class="workspace" id="workspace">
+    <aside class="sidebar" data-od-id="sidebar">
+      <section data-od-id="stack-section" aria-labelledby="stackLbl">
+        <div class="section-head">
+          <span class="label" id="stackLbl">Stack</span>
+          <span class="spacer"></span>
+          <button class="btn quiet" data-group="unc">Uncommitted</button>
+          <button class="btn quiet" data-group="com">All commits</button>
+        </div>
+        <div class="stack" id="stack" role="listbox" aria-multiselectable="true" aria-labelledby="stackLbl" tabindex="0"></div>
+      </section>
+      <section class="files" data-od-id="files-section" aria-labelledby="filesLbl">
+        <div class="section-head">
+          <span class="label" id="filesLbl">Files</span><span class="mono muted" id="filesCount">7</span>
+          <span class="spacer"></span>
+          <span class="progress" id="progress"></span>
+        </div>
+        <div class="filter">
+          <label class="input"><svg class="i sm"><use href="#i-search"/></svg><input id="filterInput" placeholder="Filter paths" aria-label="Filter files by path"></label>
+          <div class="seg" role="group" aria-label="File list layout">
+            <button aria-pressed="true" aria-label="Tree" title="Tree"><svg class="i sm"><use href="#i-tree"/></svg></button>
+            <button aria-pressed="false" aria-label="Flat list" title="Flat list"><svg class="i sm"><use href="#i-list"/></svg></button>
+          </div>
+        </div>
+        <div class="filter-opts" id="untrackedBtn" hidden><label class="viewed"><input type="checkbox" id="untrackedChk">Hide untracked <span class="mono muted" id="untrackedN"></span></label></div>
+        <div class="tree" id="tree" role="tree" aria-labelledby="filesLbl"></div>
+      </section>
+      <div class="resizer" id="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
+    </aside>
+
+    <main class="main" data-od-id="main">
+      <div class="viewbar" data-od-id="view-bar">
+        <div class="vname" id="vname"></div>
+        <div class="vdesc" id="vdesc"></div>
+        <div class="vtools">
+          <div class="seg nav" role="group" aria-label="Move between commits" id="commitNav" hidden></div>
+          <span class="divider" id="commitNavSep" hidden></span>
+          <div class="seg" role="group" aria-label="Diff layout" id="layoutSeg">
+            <button aria-pressed="true" data-layout="unified">Unified</button>
+            <button aria-pressed="false" data-layout="split">Split</button>
+          </div>
+          <button class="btn" id="wsBtn" aria-pressed="false" title="Ignore whitespace changes">Hide whitespace</button>
+          <span class="divider"></span>
+          <button class="switch" id="otherBtn" role="switch" aria-checked="true"><span class="track"></span><span>Other views</span></button>
+        </div>
+      </div>
+      <div class="banners" id="banners" data-od-id="banners"></div>
+      <div class="diffwrap">
+        <div class="diffscroll" id="diffscroll" data-od-id="diff-area">
+          <div class="notice" id="notice" hidden></div>
+          <div id="clist"></div>
+          <div id="files"></div>
+        </div>
+        <div class="strip" id="strip" data-od-id="comment-strip" aria-label="Comment locations"></div>
+      </div>
+    </main>
+  </div>
+</div>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script>window.LLMVET_PAGE = { sel: [3, 3], layout: "split", later: true };</script>
+<script src="review-data.js"></script>
+<script src="drawer.js"></script>
+<script src="review.js"></script>
+</body>
+</html>

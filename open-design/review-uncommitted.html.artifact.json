@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "kind": "html",
+  "title": "review-uncommitted.html",
+  "entry": "review-uncommitted.html",
+  "renderer": "html",
+  "status": "complete",
+  "exports": [
+    "html",
+    "pdf",
+    "zip"
+  ],
+  "createdAt": "2026-12-06T12:40:08.023Z",
+  "updatedAt": "2026-12-06T12:40:08.023Z",
+  "metadata": {
+    "inferred": true,
+    "reconciled": true
+  }
+}

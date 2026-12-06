@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>llmvet: design pass 1</title>
+<title>llmvet: design passes 1–4</title>
 <link rel="stylesheet" href="tokens.css">
 <style>
 body { margin: 0; background: var(--bg); color: var(--fg-2); font: var(--text-sm)/var(--leading-ui) var(--font-ui); -webkit-font-smoothing: antialiased; }
@@ -20,11 +20,40 @@ a code { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-family: 
 </head>
 <body>
 <main data-od-id="launcher">
-  <h1>llmvet review UI: pass 1</h1>
-  <p>Token sheet and the main review screen (UX.md §12, deliverable 1). Designed for 1440×900; works down to 1280×720.</p>
+  <h1>llmvet review UI: passes 1–4</h1>
+  <p>Token sheet and the main review screen (UX.md §12, deliverable 1), plus deliverables 2–12, the sign-in page and the extra states. Designed for 1440×900; works down to 1280×720.</p>
   <a href="design-tokens.html" data-od-id="link-tokens"><b>Design tokens</b><span>Colour for both themes, diff colours, type, spacing, radii, with live contrast ratios</span><code>design-tokens.html</code></a>
   <a href="review-dark.html" data-od-id="link-review-dark"><b>Main review: dark</b><span>a1b2c3d–e4f5a6b (4 commits), unified layout</span><code>review-dark.html</code></a>
   <a href="review-light.html" data-od-id="link-review-light"><b>Main review: light</b><span>The same screen in the derived light theme</span><code>review-light.html</code></a>
+  <a href="review-commit.html" data-od-id="link-review-commit"><b>Single commit, split: dark</b><span>c3d4e5f with commit details, Newer/Older (K/J), comments on the removed and added side</span><code>review-commit.html</code></a>
+  <a href="review-uncommitted.html" data-od-id="link-review-uncommitted"><b>Uncommitted: light</b><span>Staged + Unstaged, 3 untracked files incl. a symlink and a binary, Hide untracked filter</span><code>review-uncommitted.html</code></a>
+  <a href="stack-states.html" data-od-id="link-stack-states"><b>Stack states: both themes</b><span>Hover, selection, range band, focus, Shift-click across HEAD, empty layer, no range, new commit, row details</span><code>stack-states.html</code></a>
+  <a href="composer-states.html" data-od-id="link-composer"><b>Comment composer: dark</b><span>Hover +, new, editing, multi-line 10–14, Esc confirm, view changed</span><code>composer-states.html</code></a>
+  <a href="review-drawer-dark.html" data-od-id="link-drawer-dark"><b>Review drawer: dark</b><span>7 comments in 4 views, outdated marker, prompt preview, Submit / Approve / Discard</span><code>review-drawer-dark.html</code></a>
+  <a href="review-drawer-light.html" data-od-id="link-drawer-light"><b>Review drawer: light</b><span>The same drawer in the light theme</span><code>review-drawer-light.html</code></a>
+  <a href="drawer-variants.html" data-od-id="link-drawer-variants"><b>Drawer variants: both themes</b><span>Copied, Discard confirmation, no comments</span><code>drawer-variants.html</code></a>
+  <a href="review-approve.html" data-od-id="link-approve"><b>Approve with notes: dark</b><span>Approve focused; the preview switches to the approval framing</span><code>review-approve.html</code></a>
+  <a href="review-done-changes.html" data-od-id="link-done-changes"><b>Finished: changes requested (light)</b><span>Delivered, prompt with Copy, read-only comments</span><code>review-done-changes.html</code></a>
+  <a href="review-done-approved.html" data-od-id="link-done-approved"><b>Finished: approved (light)</b><span>Delivered, no prompt</span><code>review-done-approved.html</code></a>
+  <a href="review-done-notes.html" data-od-id="link-done-notes"><b>Finished: approved with 7 notes (light)</b><span>Waiting for the agent's llmvet to collect it, approval-framed prompt</span><code>review-done-notes.html</code></a>
+  <a href="review-state-changed.html" data-od-id="link-state-changed"><b>9.1 This view changed: dark</b><span>Non-blocking banner with Reload; the diff stays put</span><code>review-state-changed.html</code></a>
+  <a href="review-state-gone.html" data-od-id="link-state-gone"><b>9.2 Selection no longer exists: dark</b><span>e4f5a6b rewritten; band removed, last loaded diff kept</span><code>review-state-gone.html</code></a>
+  <a href="review-state-disconnected.html" data-od-id="link-state-disconnected"><b>9.3 Client disconnected: dark</b><span>Header "disconnected 3 min ago" and a persistent banner</span><code>review-state-disconnected.html</code></a>
+  <a href="review-state-unloaded.html" data-od-id="link-state-unloaded"><b>9.3 Client disconnected, view never loaded: dark</b><span>c3d4e5f selected; placeholder in the diff area</span><code>review-state-unloaded.html</code></a>
+  <a href="review-state-service.html" data-od-id="link-state-service"><b>9.4 Service unreachable: dark</b><span>Retrying banner; everything on screen stays</span><code>review-state-service.html</code></a>
+  <a href="review-state-stacked.html" data-od-id="link-state-stacked"><b>9 Two banners stacked: dark</b><span>Client disconnected above selection no longer exists</span><code>review-state-stacked.html</code></a>
+  <a href="review-attention.html" data-od-id="link-attention"><b>9.5 Attention: .gitattributes and bidi line (dark)</b><span>Header warning open, U+202E badge, gutter marker, tree warning</span><code>review-attention.html</code></a>
+  <a href="review-attention-commit.html" data-od-id="link-attention-commit"><b>9.5 Attention: control characters in a subject (dark)</b><span>U+001B and U+0007 in the stack row and commit details</span><code>review-attention-commit.html</code></a>
+  <a href="review-nothing.html" data-od-id="link-nothing"><b>10.1 Nothing to review: light</b><span>Only HEAD and base, empty layers disabled</span><code>review-nothing.html</code></a>
+  <a href="review-empty-commit.html" data-od-id="link-empty-commit"><b>10.2 Empty commit: light</b><span>Commit details, "This commit changes no files."</span><code>review-empty-commit.html</code></a>
+  <a href="review-loading.html" data-od-id="link-loading"><b>10.3 Loading: light</b><span>Skeletons for the stack, file tree and diff</span><code>review-loading.html</code></a>
+  <a href="review-git-error.html" data-od-id="link-git-error"><b>10.4 Git error: light</b><span>Failing command summary and Retry</span><code>review-git-error.html</code></a>
+  <a href="review-shortcuts.html" data-od-id="link-shortcuts"><b>11 Keyboard shortcuts: dark</b><span>Opened with ?, grouped keycaps</span><code>review-shortcuts.html</code></a>
+  <a href="reviews-dark.html" data-od-id="link-reviews-dark"><b>12 Review list: dark</b><span>Open first, then finished; trust badges; (3) llmvet</span><code>reviews-dark.html</code></a>
+  <a href="reviews-light.html" data-od-id="link-reviews-light"><b>12 Review list: light</b><span>The same list in the light theme</span><code>reviews-light.html</code></a>
+  <a href="reviews-empty-dark.html" data-od-id="link-reviews-empty-dark"><b>12 Review list, empty: dark</b><span>No reviews yet</span><code>reviews-empty-dark.html</code></a>
+  <a href="reviews-empty-light.html" data-od-id="link-reviews-empty-light"><b>12 Review list, empty: light</b><span>No reviews yet</span><code>reviews-empty-light.html</code></a>
+  <a href="sign-in.html" data-od-id="link-sign-in"><b>Sign-in: dark</b><span>Run llmvet open on this machine</span><code>sign-in.html</code></a>
   <a href="review.html" data-od-id="link-review-system"><b>Main review: follows system</b><span>Uses the OS theme by default; the header button switches between system, light and dark</span><code>review.html</code></a>
 </main>
 </body>

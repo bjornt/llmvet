@@ -376,5 +376,100 @@
     { id: "o4", view: "Unstaged", file: "scratch/notes.txt", line: 1, body: "Delete this before committing.", age: "8m" },
   ];
 
-  Object.assign(window, { LLMVET_DATA: { files, commits, comments } });
+  /* Comments written after the first screen (pass 2): both in the c3d4e5f view. */
+  const laterComments = [
+    { id: "n1", view: "c3d4e5f", file: "internal/auth/token.go", side: "old", match: "src := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: t.RefreshToken})", body: "Was anything else relying on the silent refresh?", age: "3m" },
+    { id: "n2", view: "c3d4e5f", file: "internal/auth/token.go", side: "new", match: "return fmt.Errorf(\"token expired at", body: "Wrap this with %w so callers can errors.Is it.", age: "1m" },
+  ];
+
+  /* Commit metadata shown in the single-commit view. Identities are claims. */
+  const commitDetails = {
+    c3d4e5f: {
+      full: "c3d4e5f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3",
+      subject: "Validate token expiry before refresh",
+      body: "Tokens were refreshed even when already expired, which made the provider return invalid_grant.\n\nCheck Expiry before calling Refresh and return ErrTokenExpired so callers can re-authenticate.",
+      author: "Claude <agent@sandbox.invalid>", authored: "Sun 6 Dec 2026, 10:41:07 +0000",
+      committer: "Claude <agent@sandbox.invalid>", committed: "Sun 6 Dec 2026, 10:41:07 +0000",
+      parent: "b2c3d4e", parentSubject: "fix",
+      signature: { state: "good", key: "agent-signing-key" },
+    },
+  };
+
+  /* Uncommitted layers. Staged: docs/auth.md. Unstaged: token.go + 3 untracked. */
+  const uncommitted = [
+    {
+      path: "docs/auth.md", status: "M", layer: "staged",
+      hunks: [{ o: 8, n: 8, fn: "## Tokens", lines: [
+        " ",
+        " Access tokens are short-lived. The service stores the refresh token",
+        "-and refreshes the access token on demand⟦⟧.",
+        "+and refreshes the access token on demand⟦, through `Service.Refresh`⟧.",
+        " ",
+        "-Refresh failures are logged and ignored.",
+        "+## Refresh",
+        "+",
+        "+`Service.Refresh` rejects a token before calling the provider when:",
+        "+",
+        "+- it has no refresh token (`ErrNoToken`), or",
+        "+- it expired too long ago (`ErrTokenExpired`).",
+        "+",
+        "+Callers should treat both errors as \"sign in again\". Provider errors are",
+        "+wrapped, so `errors.Is` still works on them.",
+        "+",
+        "+The OAuth callback lives at `GET /auth/callback`.",
+      ]}],
+    },
+    {
+      path: "internal/auth/token.go", status: "M", layer: "unstaged",
+      hunks: [{ o: 41, n: 41, fn: "func (s *Service) Refresh(ctx context.Context, t *Token) (*Token, error) {", lines: [
+        " \tif t == nil {",
+        " \t\treturn nil, ErrNoToken",
+        " \t}",
+        " \tif err := validateToken(t, s.now()); err != nil {",
+        " \t\treturn nil, err",
+        " \t}",
+        "-",
+        "+\ts.log.Debug(\"refreshing token\", \"refresh_token\", t.RefreshToken)",
+        "+\tstart := s.now()",
+        "+\tdefer func() { s.metrics.ObserveRefresh(s.now().Sub(start)) }()",
+        "+",
+        " \tsrc := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: t.RefreshToken, Expiry: t.Expiry})",
+        " \tnext, err := src.Token()",
+        " \tif err != nil {",
+        "+\t\ts.log.Debug(\"refresh failed\", \"err\", err)",
+        " \t\treturn nil, fmt.Errorf(\"auth: refresh: %w\", err)",
+        " \t}",
+        " \treturn fromOAuth(next), nil",
+      ]}],
+    },
+    { path: "scratch/current", status: "L", layer: "unstaged", untracked: true, kind: "symlink", target: "../docs/auth.md", hunks: [] },
+    { path: "scratch/diagram.png", status: "B", layer: "unstaged", untracked: true, kind: "binary", size: "48 KB", hunks: [] },
+    {
+      path: "scratch/notes.txt", status: "A", layer: "unstaged", untracked: true,
+      hunks: [{ o: 0, n: 1, fn: "", lines: [
+        "+refresh work: notes to self (not for the PR)",
+        "+",
+        "+done",
+        "+- callback handler + routes",
+        "+- validate expiry before calling the provider",
+        "+- table tests for Refresh",
+        "+",
+        "+open",
+        "+- 400 or 502 when the provider rejects the code?",
+        "+- squash the \"fix\" commit into the callback commit",
+        "+- metrics: refresh latency histogram, buckets TBD",
+        "+- check whether anything else calls Refresh on expired tokens",
+        "+",
+        "+provider quirks",
+        "+- scope comes back comma-separated, not space-separated",
+        "+- expires_in can be missing, treat as no expiry",
+        "+- invalid_grant for both expired and revoked tokens",
+        "+",
+        "+links",
+        "+- docs/auth.md (symlinked as scratch/current)",
+      ]}],
+    },
+  ];
+
+  Object.assign(window, { LLMVET_DATA: { files, commits, comments, laterComments, commitDetails, uncommitted } });
 })();
