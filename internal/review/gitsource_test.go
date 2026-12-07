@@ -688,6 +688,65 @@ func TestDiff_ConvertedWorkingTreeFile(t *testing.T) {
 	}
 }
 
+// TestDiff_GitlinkAtCommitInThisRepository: a submodule entry whose commit
+// id exists in the parent repository names a commit object, not a blob. It
+// is shown as a submodule in every view rather than failing it.
+func TestDiff_GitlinkAtCommitInThisRepository(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("a.txt", "a\n")
+	base := r.Commit("init", "a.txt")
+	r.Git("update-index", "--add", "--cacheinfo", "160000,"+base+",sub")
+	s := openSource(t, r, Scope{})
+	// The submodule directory is missing from the working tree: the staged
+	// view shows the entry added, the unstaged view shows it deleted, and
+	// the uncommitted view, which compares HEAD with the working tree
+	// through the index, shows nothing.
+	for _, tc := range []struct {
+		view   View
+		status string
+	}{
+		{View{Kind: ViewStaged}, diff.StatusAdded},
+		{View{Kind: ViewUnstaged}, diff.StatusDeleted},
+	} {
+		vd, err := s.Diff(context.Background(), tc.view, DiffOptions{Context: 3})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.view, err)
+		}
+		if f := fileByName(t, vd.Files, "sub"); f.Kind != diff.KindSubmodule || f.Status != tc.status {
+			t.Errorf("%s: sub = %+v, want a submodule, %s", tc.view, f, tc.status)
+		}
+	}
+	if vd, err := s.Diff(context.Background(), View{Kind: ViewUncommitted}, DiffOptions{Context: 3}); err != nil || len(vd.Files) != 0 {
+		t.Errorf("uncommitted view = %d files, %v; want none", len(vd.Files), err)
+	}
+	head := r.Commit("gitlink")
+	vd, err := s.Diff(context.Background(), View{Kind: ViewCommits, From: head, To: head}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatalf("commits view: %v", err)
+	}
+	if f := fileByName(t, vd.Files, "sub"); f.Kind != diff.KindSubmodule || f.Status != diff.StatusAdded || f.OldID != "" || f.NewID != base || len(f.Hunks) != 1 {
+		t.Errorf("sub = %+v, want an added submodule with its Subproject commit hunk", f)
+	}
+}
+
+// TestBlobs_NonBlobIDsAreLeftOut: an id that names a commit or a tree is
+// left out, never an error.
+func TestBlobs_NonBlobIDsAreLeftOut(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("a.txt", "a\n")
+	head := r.Commit("init", "a.txt")
+	tree := strings.TrimSpace(r.Git("rev-parse", "HEAD^{tree}"))
+	blob := strings.TrimSpace(r.Git("rev-parse", "HEAD:a.txt"))
+	s := openSource(t, r, Scope{})
+	blobs, err := s.Blobs(context.Background(), []string{head, tree, blob, strings.Repeat("a", 40)})
+	if err != nil {
+		t.Fatalf("Blobs: %v", err)
+	}
+	if len(blobs) != 1 || string(blobs[blob]) != "a\n" {
+		t.Errorf("blobs = %q; want only the blob", blobs)
+	}
+}
+
 func TestSignatures_SSH(t *testing.T) {
 	sshKeygen, err := exec.LookPath("ssh-keygen")
 	if err != nil {

@@ -103,12 +103,18 @@ func (s *GitSource) Diff(ctx context.Context, v View, opts DiffOptions) (*ViewDi
 	// Commit and index sides are objects: their first bytes decide whether
 	// the file is binary, whatever .gitattributes says.
 	ids := map[string]bool{}
+	// Only a text file's sides can turn out to be binary; a symlink,
+	// submodule, binary or special file names no id to look up.
 	for i := range files {
-		if files[i].OldID != "" {
-			ids[files[i].OldID] = true
+		f := &files[i]
+		if f.Kind != diff.KindText {
+			continue
 		}
-		if files[i].NewID != "" && !(worktree && files[i].Status != diff.StatusDeleted) {
-			ids[files[i].NewID] = true
+		if f.OldID != "" {
+			ids[f.OldID] = true
+		}
+		if f.NewID != "" && !(worktree && f.Status != diff.StatusDeleted) {
+			ids[f.NewID] = true
 		}
 	}
 	prefixes, sizes, err := s.objectPrefixes(ctx, ids)

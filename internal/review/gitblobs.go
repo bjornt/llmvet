@@ -44,11 +44,11 @@ func (s *GitSource) readBlobs(ctx context.Context, ids []string, want int64) (ma
 				return kept, fmt.Errorf("object %s: %w", short, err)
 			}
 			fields := strings.Fields(line)
-			if len(fields) == 2 {
-				// "missing" for an id that names nothing here.
+			if len(fields) == 2 && fields[1] == "missing" {
+				// An id that names nothing here.
 				continue
 			}
-			if len(fields) != 3 || fields[1] != "blob" {
+			if len(fields) != 3 || fields[0] != id {
 				return kept, fmt.Errorf("object %s: unexpected header %q", short, line)
 			}
 			size, err := strconv.ParseInt(fields[2], 10, 64)
@@ -64,13 +64,18 @@ func (s *GitSource) readBlobs(ctx context.Context, ids []string, want int64) (ma
 			if _, err := io.CopyN(io.Discard, br, size-n+1); err != nil {
 				return kept, fmt.Errorf("object %s: %w", short, err)
 			}
+			if fields[1] != "blob" {
+				// A commit, tree or tag (a submodule entry names its commit):
+				// consumed so the next header is found, but not content.
+				continue
+			}
 			prefixes[id], sizes[id] = buf, size
 			kept += int(n)
 		}
 		return kept, nil
 	}, "cat-file", "--batch")
 	if err != nil {
-		return nil, nil, fmt.Errorf("git cat-file: %w", err)
+		return nil, nil, err
 	}
 	return prefixes, sizes, nil
 }
