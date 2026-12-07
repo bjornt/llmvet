@@ -98,9 +98,40 @@ func (s *Server) Addr() string {
 	return s.listener.Addr().String()
 }
 
-// URL returns a browser-friendly URL pointing at the bound socket.
+// URL returns the URL a browser opens: the bound address, except that a
+// socket bound to every interface is named by a loopback address.
 func (s *Server) URL() string {
-	return "http://" + s.Addr() + "/"
+	host := s.listenIP
+	if unspecifiedIP(host) {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, s.port) + "/"
+}
+
+// AltURLs returns the other URLs a socket bound to every interface answers
+// on: the machine's addresses other than loopback and unspecified ones. A
+// socket bound to one address has none.
+func (s *Server) AltURLs() []string {
+	if !unspecifiedIP(s.listenIP) {
+		return nil
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var urls []string
+	for _, addr := range addrs {
+		ipNet, ok := addr.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip := ipNet.IP
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		urls = append(urls, "http://"+net.JoinHostPort(ip.String(), s.port)+"/")
+	}
+	return urls
 }
 
 // Serve runs the HTTP server until either ctx is cancelled or an API endpoint
@@ -147,14 +178,15 @@ func (s *Server) routes() http.Handler {
 	})
 }
 
-// fromOwnPage reports whether a request names this server's own loopback
-// address and, when a browser sent an Origin, comes from the page it serves.
+// fromOwnPage reports whether a request names this server the way a browser
+// can only reach the local machine: by an IP literal or localhost, on any
+// port (a wildcard bind answers on the machine's own addresses and a port
+// forward names another port), and, when a browser sent an Origin, whether it
+// comes from the page it serves. Every other hostname is refused: an attacker
+// needs one for DNS rebinding.
 func (s *Server) fromOwnPage(r *http.Request) bool {
-	host, port, err := net.SplitHostPort(r.Host)
-	if err != nil || port != s.port {
-		return false
-	}
-	if !loopbackName(host) && (s.listenIP == "" || unspecifiedIP(s.listenIP) || !strings.EqualFold(host, s.listenIP)) {
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil || !localHost(host) {
 		return false
 	}
 	if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
@@ -163,14 +195,16 @@ func (s *Server) fromOwnPage(r *http.Request) bool {
 	return true
 }
 
-// loopbackName reports whether host names the local machine as a browser
-// would type it: 127.0.0.1, localhost or [::1].
-func loopbackName(host string) bool {
-	switch strings.ToLower(strings.Trim(host, "[]")) {
-	case "127.0.0.1", "localhost", "::1":
+// localHost reports whether host is localhost or an IP literal, an IPv6
+// zone included.
+func localHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
-	return false
+	if noZone, _, ok := strings.Cut(host, "%"); ok {
+		host = noZone
+	}
+	return net.ParseIP(host) != nil
 }
 
 // unspecifiedIP reports whether an address binds every interface.

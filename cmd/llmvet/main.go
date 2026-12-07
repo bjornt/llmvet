@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"llmvet/internal/assets"
@@ -61,6 +62,9 @@ func run(host string, port int, noOpen bool) int {
 
 	url := srv.URL()
 	fmt.Fprintf(os.Stderr, "Open %s to review\n", url)
+	if alt := srv.AltURLs(); len(alt) > 0 {
+		fmt.Fprintf(os.Stderr, "Bound to every interface: the review also answers at %s.\n", strings.Join(alt, ", "))
+	}
 	if !noOpen {
 		browser.Open(url)
 	}

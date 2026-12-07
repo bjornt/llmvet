@@ -29,9 +29,12 @@ Two problems in the one-shot API that this plan removes:
   send cross-origin without a preflight, and the server checked neither
   `Origin` nor `Host`, so any web page in the reviewer's browser could
   approve the review if it found the port. Now only the frontend's `POST`
-  approves, and every request must name the server's own loopback address
-  and port; an `Origin` header, when a browser sends one, must be the
-  page's own. The UI API's authentication (4.1) replaces these checks.
+  approves, and every request must name the server by an IP literal or
+  `localhost`, on any port: a wildcard bind (`--host 0.0.0.0`, reachable
+  through the machine's own addresses) and a port forward both work, while
+  every other hostname is refused, because DNS rebinding needs one. An
+  `Origin` header, when a browser sends one, must be the page's own. The UI
+  API's authentication (4.1) replaces these checks.
 - **Reload loses the review.** Comments live only in React state.
 
 ## 1. Architecture

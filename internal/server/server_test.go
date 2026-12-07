@@ -272,8 +272,11 @@ func TestHandleApprove_GetNeverApproves(t *testing.T) {
 	}
 }
 
-// TestHostAndOrigin: a request must name the server's own loopback address,
-// and a browser's Origin, when sent, must be the page's own.
+// TestHostAndOrigin: a request must name the server by an IP literal or
+// localhost, on any port (a wildcard bind answers on the machine's own
+// addresses, and a port forward names another port), and a browser's Origin,
+// when sent, must be the page's own. Every other hostname is refused: DNS
+// rebinding needs one.
 func TestHostAndOrigin(t *testing.T) {
 	srv := newTestServer(t, okSource())
 	addr := srv.Addr() // 127.0.0.1:<port>
@@ -290,13 +293,21 @@ func TestHostAndOrigin(t *testing.T) {
 		{"own address, no Origin (a same-origin GET)", http.MethodGet, "/api/diff", addr, "", http.StatusOK},
 		{"own address, same Origin (a same-origin POST)", http.MethodPost, "/api/approve", addr, "http://" + addr, http.StatusOK},
 		{"localhost alias", http.MethodGet, "/", "localhost:" + port, "", http.StatusOK},
-		{"another port", http.MethodGet, "/api/diff", "127.0.0.1:1", "", http.StatusForbidden},
+		{"LOCALHOST, case-insensitive", http.MethodGet, "/api/diff", "LOCALHOST:" + port, "", http.StatusOK},
+		{"IPv6 loopback literal", http.MethodGet, "/api/diff", "[::1]:" + port, "", http.StatusOK},
+		{"IPv6 literal with a zone", http.MethodGet, "/api/diff", "[fe80::1%eth0]:" + port, "", http.StatusOK},
+		{"another port (a port forward)", http.MethodGet, "/api/diff", "127.0.0.1:8080", "", http.StatusOK},
+		{"Origin on the forwarded port", http.MethodPost, "/api/approve", "127.0.0.1:8080", "http://127.0.0.1:8080", http.StatusOK},
 		{"rebound name (DNS rebinding)", http.MethodGet, "/api/diff", "evil.example:" + port, "", http.StatusForbidden},
+		{"a name that resolves to loopback", http.MethodGet, "/api/diff", "127.0.0.1.nip.io:" + port, "", http.StatusForbidden},
+		{"localhost with a trailing dot", http.MethodGet, "/api/diff", "localhost.:" + port, "", http.StatusForbidden},
 		{"cross-origin approval", http.MethodPost, "/api/approve", addr, "http://evil.example", http.StatusForbidden},
 		{"cross-origin read", http.MethodGet, "/api/diff", addr, "http://evil.example", http.StatusForbidden},
+		{"Origin on another port", http.MethodPost, "/api/approve", "127.0.0.1:8080", "http://" + addr, http.StatusForbidden},
 		{"opaque origin", http.MethodPost, "/api/approve", addr, "null", http.StatusForbidden},
 		{"https origin on an http server", http.MethodGet, "/api/diff", addr, "https://" + addr, http.StatusForbidden},
 		{"no port", http.MethodGet, "/api/diff", "127.0.0.1", "", http.StatusForbidden},
+		{"IPv6 without brackets", http.MethodGet, "/api/diff", "::1:" + port, "", http.StatusForbidden},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,18 +333,22 @@ func TestHostAndOrigin(t *testing.T) {
 	}
 }
 
-// TestHost_BoundAddressIsAccepted: a server bound to one address explicitly
-// accepts that address too, and no other.
-func TestHost_BoundAddressIsAccepted(t *testing.T) {
+// TestHost_AnyIPIsAccepted: every IP literal names this machine as far as a
+// browser can tell, so a wildcard bind and the machine's LAN address work;
+// hostnames other than localhost don't.
+func TestHost_AnyIPIsAccepted(t *testing.T) {
 	srv := New(okSource(), fakeAssets())
 	if err := srv.Listen("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
 	for host, want := range map[string]int{
-		srv.Addr():              http.StatusOK,
-		"localhost:" + srv.port: http.StatusOK,
-		"[::1]:" + srv.port:     http.StatusOK,
-		"127.0.0.2:" + srv.port: http.StatusForbidden,
+		srv.Addr():                  http.StatusOK,
+		"localhost:" + srv.port:     http.StatusOK,
+		"[::1]:" + srv.port:         http.StatusOK,
+		"127.0.0.2:" + srv.port:     http.StatusOK,
+		"10.1.2.3:9999":             http.StatusOK,
+		"[2001:db8::1]:" + srv.port: http.StatusOK,
+		"example.com:" + srv.port:   http.StatusForbidden,
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/api/diff", nil)
 		req.Host = host
@@ -342,6 +357,34 @@ func TestHost_BoundAddressIsAccepted(t *testing.T) {
 		if rec.Code != want {
 			t.Errorf("Host %q: status = %d, want %d", host, rec.Code, want)
 		}
+	}
+}
+
+// TestURL_WildcardBind: bound to every interface, the printed URL names a
+// loopback address the browser can open, and the other addresses the socket
+// answers on are listed separately.
+func TestURL_WildcardBind(t *testing.T) {
+	for addr, want := range map[string]string{
+		"0.0.0.0:0": "http://127.0.0.1:",
+		":0":        "http://127.0.0.1:",
+		"[::]:0":    "http://127.0.0.1:",
+	} {
+		srv := New(okSource(), fakeAssets())
+		if err := srv.Listen(addr); err != nil {
+			t.Skipf("cannot bind %s: %v", addr, err)
+		}
+		if got := srv.URL(); got != want+srv.port+"/" {
+			t.Errorf("Listen(%q): URL = %q, want %s", addr, got, want+srv.port+"/")
+		}
+		for _, alt := range srv.AltURLs() {
+			if strings.Contains(alt, "127.0.0.1") || strings.Contains(alt, "::1") {
+				t.Errorf("AltURLs lists a loopback address: %v", srv.AltURLs())
+			}
+		}
+	}
+	srv := newTestServer(t, okSource())
+	if len(srv.AltURLs()) != 0 {
+		t.Errorf("a loopback bind lists other addresses: %v", srv.AltURLs())
 	}
 }
 
