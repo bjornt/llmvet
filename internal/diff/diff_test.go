@@ -3,6 +3,7 @@ package diff
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -476,4 +477,90 @@ func TestSplitRaw(t *testing.T) {
 	if e, rest, err := SplitRaw(nil); err != nil || e != nil || rest != nil {
 		t.Errorf("SplitRaw(nil) = %v, %v, %v", e, rest, err)
 	}
+}
+
+// TestParse_RenameAndCopyNames: the header lines `rename from`, `rename to`,
+// `copy from` and `copy to` name a path exactly as the raw entry does, even
+// when the path itself contains a kind and verb (`rename to evil`), or
+// starts or ends with a space.
+func TestParse_RenameAndCopyNames(t *testing.T) {
+	weird := []string{"rename to evil", "copy to x", "trail ", " lead"}
+	for _, tc := range []struct {
+		kind   string
+		status string
+		opts   []string
+	}{
+		{"renamed", StatusRenamed, []string{"--cached"}},
+		{"copied", StatusCopied, []string{"--cached", "--find-copies-harder"}},
+	} {
+		for _, side := range []string{"old", "new"} {
+			t.Run(tc.kind+"/"+side, func(t *testing.T) {
+				r := gittest.New(t)
+				// Distinct contents make rename and copy detection pair each
+				// weird name with other<i> and nothing else.
+				content := func(i int) string { return fmt.Sprintf("same %d\n", i) }
+				// With the weird names on the old side, they are what the
+				// commit holds; on the new side, they are the destination.
+				initial := weird
+				if side == "new" {
+					initial = make([]string, len(weird))
+					for i := range weird {
+						initial[i] = fmt.Sprintf("other%d", i)
+					}
+				}
+				for i, w := range initial {
+					r.Write(w, content(i))
+				}
+				r.Commit("init", initial...)
+				for i := range weird {
+					other := fmt.Sprintf("other%d", i)
+					switch {
+					case side == "old" && tc.kind == "renamed":
+						r.Git("mv", "--", weird[i], other)
+					case side == "new" && tc.kind == "renamed":
+						r.Git("mv", "--", other, weird[i])
+					case side == "old":
+						// weird[i] is the source of a new copy.
+						r.Write(other, content(i))
+						r.Add(other)
+					default:
+						// other is the source; the copy is the weird name.
+						r.Write(weird[i], content(i))
+						r.Add(weird[i])
+					}
+				}
+				files, err := Parse(diffOutput(t, r, tc.opts, nil))
+				if err != nil {
+					t.Fatalf("Parse: %v", err)
+				}
+				if len(files) != len(weird) {
+					t.Fatalf("got %d files, want %d", len(files), len(weird))
+				}
+				// Git orders the entries by path, so each file is matched
+				// by its new name.
+				for i, w := range weird {
+					old, new := w, fmt.Sprintf("other%d", i)
+					if side == "new" {
+						old, new = new, old
+					}
+					f := fileByPath(t, files, new)
+					if f.Status != tc.status || f.OldPath != old {
+						t.Errorf("file %q = %s from %q, want %s from %q", new, f.Status, f.OldPath, tc.status, old)
+					}
+				}
+			})
+		}
+	}
+}
+
+// fileByPath returns the file named path.
+func fileByPath(t *testing.T, files []File, path string) File {
+	t.Helper()
+	for _, f := range files {
+		if f.Path == path {
+			return f
+		}
+	}
+	t.Fatalf("%q missing from %d files", path, len(files))
+	return File{}
 }

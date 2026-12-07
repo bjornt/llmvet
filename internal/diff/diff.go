@@ -455,11 +455,15 @@ func quotedToken(s string) (value, rest string, err error) {
 // line against the raw entry's path.
 func checkName(line, want string) error {
 	// The line is `rename from <path>`, `rename to <path>`, `copy from <path>`
-	// or `copy to <path>`.
-	kind, _, _ := strings.Cut(line, " ")
-	name := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, kind+" from "), kind+" to "))
+	// or `copy to <path>`. The kind and the verb are cut off once each, and
+	// the rest is the path as it is, spaces included.
+	kind, rest, _ := strings.Cut(line, " ")
+	verb, name, ok := strings.Cut(rest, " ")
+	if !ok || verb != "from" && verb != "to" {
+		return errors.New("malformed rename or copy header")
+	}
 	if err := headerName(name, want); err != nil {
-		return fmt.Errorf("%s: %w", strings.TrimSpace(line[:len(line)-len(name)]), err)
+		return fmt.Errorf("%s %s: %w", kind, verb, err)
 	}
 	return nil
 }
