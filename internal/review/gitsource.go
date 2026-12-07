@@ -50,11 +50,22 @@ type GitSource struct {
 	// statsComputed counts the commits whose stats were read from Git, as
 	// opposed to the cache.
 	statsComputed int
+	// outputCap bounds the output of one diff; 0 means git.DefaultOutputCap.
+	// Tests lower it to reach the too-large case without a huge repository.
+	outputCap int
 }
 
 // OpenGitSource opens the repository around the working directory.
 func OpenGitSource(ctx context.Context, scope Scope) (*GitSource, error) {
 	return OpenGitSourceAt(ctx, "", scope)
+}
+
+// cap is the output cap of one diff.
+func (s *GitSource) cap() int {
+	if s.outputCap > 0 {
+		return s.outputCap
+	}
+	return git.DefaultOutputCap
 }
 
 // OpenGitSourceAt opens the repository around dir.

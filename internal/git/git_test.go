@@ -9,20 +9,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"llmvet/internal/gittest"
 )
 
-// isolate keeps the user's Git configuration out of the test: a temporary
-// HOME and no global or system config.
-func isolate(t *testing.T) {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG"} {
-		os.Unsetenv(k)
-	}
-}
+// isolate keeps the user's Git configuration out of the test, the same way
+// for every package.
+var isolate = gittest.Isolate
 
 // git runs Git in dir with a test identity; it fails the test on error.
 func git(t *testing.T, dir string, args ...string) string {

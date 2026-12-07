@@ -21,9 +21,10 @@ type Repo struct {
 	t   *testing.T
 }
 
-// New creates an empty repository and isolates the process from the user's
-// Git configuration for the rest of the test.
-func New(t *testing.T) *Repo {
+// Isolate keeps the user's Git configuration and attributes out of the rest
+// of the test: a temporary HOME, no global or system config, and none of
+// the variables that would redirect Git elsewhere.
+func Isolate(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -33,8 +34,26 @@ func New(t *testing.T) *Repo {
 	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG", "GIT_ATTR_SYSTEM", "GIT_ATTR_GLOBAL", "GIT_SSH_COMMAND"} {
 		os.Unsetenv(k)
 	}
+}
+
+// New creates an empty SHA-1 repository and isolates the process from the
+// user's Git configuration for the rest of the test.
+func New(t *testing.T) *Repo {
+	t.Helper()
+	return NewWithFormat(t, "")
+}
+
+// NewWithFormat creates an empty repository with the object format "sha256";
+// any other value gives SHA-1.
+func NewWithFormat(t *testing.T, format string) *Repo {
+	t.Helper()
+	Isolate(t)
 	r := &Repo{Dir: t.TempDir(), t: t}
-	r.Git("init", "-q")
+	if format == "sha256" {
+		r.Git("init", "-q", "--object-format=sha256")
+	} else {
+		r.Git("init", "-q")
+	}
 	r.Git("config", "user.name", "Test")
 	r.Git("config", "user.email", "test@example.com")
 	return r

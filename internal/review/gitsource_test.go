@@ -1154,3 +1154,50 @@ func TestStats_ComputedOncePerCommit(t *testing.T) {
 		t.Errorf("stats computed %d times for %d cached commits; want once each", computed, cached)
 	}
 }
+
+// TestDiff_TooLarge: a view above the source's output cap is reported as
+// too large, with no files and an ETag naming the view.
+func TestDiff_TooLarge(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("big.txt", strings.Repeat("line\n", 5000))
+	r.Add("big.txt")
+	// A working-tree change too, so that the unstaged view has a diff.
+	r.Write("big.txt", strings.Repeat("other\n", 5000))
+	s := openSource(t, r, Scope{})
+	s.outputCap = 1000
+	for _, v := range []View{{Kind: ViewStaged}, {Kind: ViewUnstaged}} {
+		vd, err := s.Diff(context.Background(), v, DiffOptions{Context: 3})
+		if err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		if !vd.TooLarge || len(vd.Files) != 0 || vd.ETag != `"large:`+v.String()+`"` {
+			t.Errorf("%s = too large %v, %d files, etag %q", v, vd.TooLarge, len(vd.Files), vd.ETag)
+		}
+	}
+}
+
+// TestDiff_SHA256Repository: a view round-trips on a repository whose ids
+// are 64 characters, including the ids computed for working-tree files.
+func TestDiff_SHA256Repository(t *testing.T) {
+	r := gittest.NewWithFormat(t, "sha256")
+	r.Write("a.txt", "one\n")
+	r.Commit("init", "a.txt")
+	r.Write("a.txt", "one\ntwo\n")
+	r.Write("new.txt", "new\n")
+	s := openSource(t, r, Scope{})
+	vd, err := s.Diff(context.Background(), View{Kind: ViewUnstaged}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := fileByName(t, vd.Files, "a.txt"); f.OldID != blobID([]byte("one\n"), 64) || f.NewID != blobID([]byte("one\ntwo\n"), 64) || len(f.Hunks) != 1 {
+		t.Errorf("a.txt = %+v", f)
+	}
+	if f := fileByName(t, vd.Files, "new.txt"); f.NewID != blobID([]byte("new\n"), 64) {
+		t.Errorf("new.txt = %+v", f)
+	}
+	tree := strings.TrimSpace(r.Git("rev-parse", "HEAD^{tree}"))
+	blobs, err := s.Blobs(context.Background(), []string{tree})
+	if err != nil || len(blobs) != 0 {
+		t.Errorf("Blobs of a tree id = %d, %v; want none", len(blobs), err)
+	}
+}

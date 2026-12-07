@@ -76,7 +76,7 @@ func (s *GitSource) Diff(ctx context.Context, v View, opts DiffOptions) (*ViewDi
 		options = append(options, "-w")
 	}
 
-	out, err := s.g.Diff(ctx, git.DefaultOutputCap, opts.Context, options, revisions)
+	out, err := s.g.Diff(ctx, s.cap(), opts.Context, options, revisions)
 	if errors.Is(err, git.ErrTooLarge) {
 		// The view exists but can't be shown whole.
 		vd.TooLarge = true
@@ -315,7 +315,7 @@ func (s *GitSource) diffUnmerged(ctx context.Context, f *diff.File, converted bo
 		options = append(options, "-w")
 	}
 	// The pathspec is literal, so no character of a hostile name is a glob.
-	out, err := s.g.Diff(ctx, git.DefaultOutputCap, opts.Context, options, []string{f.OldID, "--", ":(literal)" + f.Path})
+	out, err := s.g.Diff(ctx, s.cap(), opts.Context, options, []string{f.OldID, "--", ":(literal)" + f.Path})
 	if err != nil {
 		return
 	}

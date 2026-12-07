@@ -267,6 +267,7 @@ func (s *mcpServer) startReview(parentCtx context.Context) toolCallResult {
 	srv := server.New(src, assets.FS())
 	addr := net.JoinHostPort("127.0.0.1", "0")
 	if err := srv.Listen(addr); err != nil {
+		_ = src.Close()
 		return toolCallResult{
 			Content: []contentBlock{{Type: "text", Text: fmt.Sprintf("Failed to bind: %v", err)}},
 			IsError: true,

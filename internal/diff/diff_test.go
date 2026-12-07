@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -610,5 +611,89 @@ func TestSplitRaw_UnmergedEntries(t *testing.T) {
 		if _, _, err := SplitRaw([]byte(bad)); err == nil {
 			t.Errorf("SplitRaw accepted %s", name)
 		}
+	}
+}
+
+// TestParse_MoreHostileNames: a newline, invalid UTF-8, a leading dash and
+// a name spelled like a patch header all keep their exact name.
+func TestParse_MoreHostileNames(t *testing.T) {
+	r := gittest.New(t)
+	names := []string{"new\nline", "bad\xffutf8", "-dash", "diff --git a/x b/y"}
+	for _, n := range names {
+		r.Write(n, "one\n")
+	}
+	r.Commit("init", names...)
+	for _, n := range names {
+		r.Write(n, "one\ntwo\n")
+	}
+	files, err := Parse(diffOutput(t, r, nil, nil))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	for _, n := range names {
+		f := fileByPath(t, files, n)
+		if f.OldPath != n || f.Status != StatusModified || len(f.Hunks) != 1 || f.Hunks[0].Lines[1].Content != "two" {
+			t.Errorf("%q = %+v", n, f)
+		}
+	}
+}
+
+// TestParse_SHA256Repository: a diff round-trips with 64-character ids.
+func TestParse_SHA256Repository(t *testing.T) {
+	r := gittest.NewWithFormat(t, "sha256")
+	r.Write("a.txt", "one\n")
+	r.Commit("init", "a.txt")
+	r.Write("a.txt", "one\ntwo\n")
+	files, err := Parse(diffOutput(t, r, nil, nil))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	f := fileByPath(t, files, "a.txt")
+	want := strings.TrimSpace(r.Git("rev-parse", "HEAD:a.txt"))
+	if len(want) != 64 || f.OldID != want || len(f.NewID) != 0 || len(f.Hunks) != 1 {
+		t.Errorf("a.txt = %+v, want the 64-character id %s", f, want)
+	}
+}
+
+// TestParse_SubmoduleModeOnlyAndEmptyFiles: a gitlink change shows its
+// Subproject commit lines, a mode-only change has no hunks, and files going
+// from empty to content and back parse.
+func TestParse_SubmoduleModeOnlyAndEmptyFiles(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("f.txt", "x\n")
+	r.Write("was-empty.txt", "")
+	r.Write("now-empty.txt", "content\n")
+	first := r.Commit("init", "f.txt", "was-empty.txt", "now-empty.txt")
+	r.Git("update-index", "--add", "--cacheinfo", "160000,"+first+",sub")
+	// Committed without `git add`, which can't add a gitlink that has no
+	// working-tree directory.
+	r.Git("commit", "-qm", "gitlink")
+	second := strings.TrimSpace(r.Git("rev-parse", "HEAD"))
+	r.Git("update-index", "--add", "--cacheinfo", "160000,"+second+",sub")
+	r.Write("f.txt", "x\n")
+	if err := os.Chmod(r.Join("f.txt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.Git("update-index", "--chmod=+x", "f.txt")
+	r.Write("was-empty.txt", "now full\n")
+	r.Write("now-empty.txt", "")
+	r.Add("was-empty.txt", "now-empty.txt")
+	files, err := Parse(diffOutput(t, r, staged, nil))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	sub := fileByPath(t, files, "sub")
+	lines := sub.Hunks[0].Lines
+	if sub.Kind != KindSubmodule || sub.Status != StatusModified || sub.OldID != first || sub.NewID != second || len(sub.Hunks) != 1 || len(lines) != 2 || lines[0].Type != "delete" || lines[0].Content != "Subproject commit "+first || lines[1].Type != "insert" || lines[1].Content != "Subproject commit "+second {
+		t.Errorf("sub = %+v, want the gitlink moving from %s to %s", sub, first, second)
+	}
+	if f := fileByPath(t, files, "f.txt"); f.OldMode != "100644" || f.NewMode != "100755" || f.Status != StatusModified || len(f.Hunks) != 0 {
+		t.Errorf("mode-only change = %+v", f)
+	}
+	if f := fileByPath(t, files, "was-empty.txt"); len(f.Hunks) != 1 || f.Hunks[0].Lines[0].Type != "insert" {
+		t.Errorf("empty to content = %+v", f.Hunks)
+	}
+	if f := fileByPath(t, files, "now-empty.txt"); len(f.Hunks) != 1 || f.Hunks[0].Lines[0].Type != "delete" {
+		t.Errorf("content to empty = %+v", f.Hunks)
 	}
 }
