@@ -360,29 +360,12 @@
 
   const commits = [
     { sha: "e4f5a6b", subject: "Add token refresh tests", time: "2h", signed: "good", files: 1, add: 120, del: 0 },
-    { sha: "c3d4e5f", subject: "Validate token expiry before refresh", time: "2h", signed: "good", files: 2, add: 34, del: 9, comments: 0 },
-    { sha: "b2c3d4e", subject: "fix", time: "3h", signed: "none", files: 1, add: 3, del: 3, comments: 1 },
+    { sha: "c3d4e5f", subject: "Validate token expiry before refresh", time: "2h", signed: "good", files: 2, add: 34, del: 9 },
+    { sha: "b2c3d4e", subject: "fix", time: "3h", signed: "none", files: 1, add: 3, del: 3 },
     { sha: "a1b2c3d", subject: "Add OAuth callback handler", time: "3h", signed: "good", files: 4, add: 88, del: 4 },
   ];
 
   /* Comments. view: "range" = the current view (a1b2c3d–e4f5a6b). */
-  const comments = [
-    { id: "c1", view: "range", file: "internal/auth/callback.go", side: "new", match: "tok.Expiry.IsZero() || tok.Expiry.Before", body: "Why not reuse validateToken()?", age: "6m" },
-    { id: "c2", view: "range", file: "internal/auth/token.go", side: "new", match: "return fmt.Errorf(\"token expired at", body: "Return &ExpiredError{…} here so callers can match ErrTokenExpired with errors.Is. The test for the refresh window only passes because of the substring.", age: "4m" },
-    { id: "c3", view: "range", file: "internal/auth/refresh_test.go", side: "new", match: "time.Sleep(2 * time.Second)", body: "No real sleeps in tests, please. Keep svc.now on a fake clock and advance it.", age: "2m" },
-    { id: "o1", view: "b2c3d4e", file: "internal/auth/callback.go", side: "new", match: "\"token exchange failed\", http.StatusBadGateway", body: "Is 502 right here? A rejected code is the caller's fault, so 400 reads better. This is the line the \"fix\" commit changed.", age: "11m", inline: true },
-    { id: "o2", view: "Unstaged", file: "internal/auth/token.go", line: 47, reason: "line changed since", body: "Don't log the refresh token here, even at debug level.", age: "9m", header: true },
-    { id: "o3", view: "Staged", file: "docs/auth.md", line: 14, body: "Mention the 30-day refresh window.", age: "8m" },
-    { id: "o4", view: "Unstaged", file: "scratch/notes.txt", line: 1, body: "Delete this before committing.", age: "8m" },
-  ];
-
-  /* Comments written after the first screen (pass 2): both in the c3d4e5f view. */
-  const laterComments = [
-    { id: "n1", view: "c3d4e5f", file: "internal/auth/token.go", side: "old", match: "src := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: t.RefreshToken})", body: "Was anything else relying on the silent refresh?", age: "3m" },
-    { id: "n2", view: "c3d4e5f", file: "internal/auth/token.go", side: "new", match: "return fmt.Errorf(\"token expired at", body: "Wrap this with %w so callers can errors.Is it.", age: "1m" },
-  ];
-
-  /* Commit metadata shown in the single-commit view. Identities are claims. */
   const commitDetails = {
     c3d4e5f: {
       full: "c3d4e5f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3",
@@ -471,5 +454,68 @@
     },
   ];
 
-  Object.assign(window, { LLMVET_DATA: { files, commits, comments, laterComments, commitDetails, uncommitted } });
+
+  /* ─── The review: one list of comments, read by every screen ───
+   * Each comment names its view, file and side, and anchors to a diff line by
+   * text (`match`); `count` extends it over following lines. Line numbers and
+   * the commented code are resolved below from the diffs above, so the diff,
+   * the drawer and the prompt preview can't disagree. An outdated comment keeps
+   * the code it was written on (`was`), which is the removed side of its line. */
+  const overall = "Good direction. Please give b2c3d4e a descriptive message.";
+  const comments = [
+    { id: "u1", view: "Unstaged", file: "internal/auth/token.go", side: "new", match: "s.log.Debug(\"refreshing token\"", body: "Remove this debug log before committing.", age: "9m" },
+    { id: "s1", view: "Staged", file: "docs/auth.md", side: "new", match: "and refreshes the access token on demand, through", was: "and refreshes the access token on demand.", outdated: true, body: "Mention that refresh tokens rotate.", age: "14m" },
+    { id: "r1", view: "range", file: "internal/auth/callback.go", side: "new", match: "tok.Expiry.IsZero() || tok.Expiry.Before", body: "Why not reuse validateToken()?", age: "6m" },
+    { id: "r2", view: "range", file: "internal/auth/refresh_test.go", side: "new", match: "name:   \"refreshes a valid token\"", body: "Add a case for an already-expired token.", age: "5m" },
+    { id: "r3", view: "range", file: "internal/auth/token.go", side: "new", match: "func validateToken(t *Token, now time.Time) error {", count: 5, body: "This block duplicates the helper in util.go.", age: "4m" },
+    { id: "k1", view: "c3d4e5f", file: "internal/auth/token.go", side: "old", match: "src := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: t.RefreshToken})", body: "Was anything else relying on the silent refresh?", age: "3m" },
+    { id: "k2", view: "c3d4e5f", file: "internal/auth/token.go", side: "new", match: "return fmt.Errorf(\"token expired at %s\", t.Expiry)", body: "Wrap this with %w so callers can errors.Is it.", age: "1m" },
+    { id: "b1", view: "b2c3d4e", file: "internal/auth/callback.go", side: "new", match: "\"token exchange failed\", http.StatusBadGateway", body: "Is 502 right here? A rejected code is the caller's fault, so 400 reads better.", age: "11m" },
+  ];
+
+  /* Files each comment's own view shows (the prototype reuses the range diffs). */
+  const inCommit = { c3d4e5f: ["token.go", "errors.go"], b2c3d4e: ["callback.go"] };
+  const VIEW_FILES = {
+    range: files,
+    c3d4e5f: files.filter(f => inCommit.c3d4e5f.includes(f.path.split("/").pop())),
+    b2c3d4e: files.filter(f => inCommit.b2c3d4e.includes(f.path.split("/").pop())),
+    Unstaged: uncommitted.filter(f => f.layer === "unstaged"),
+    Staged: uncommitted.filter(f => f.layer === "staged"),
+  };
+  const plain = l => l.replace(/[⟦⟧]/g, "");
+  /* Find a comment's anchor in a file's diff: { line, end, rows } or null. */
+  function anchor(f, c) {
+    if (!f) return null;
+    const rows = [];
+    for (const h of f.hunks) {
+      let o = h.o, n = h.n;
+      for (const l of h.lines) {
+        const t = l[0] === "+" ? "add" : l[0] === "-" ? "del" : "ctx";
+        rows.push({ t, o: t !== "add" ? o : null, n: t !== "del" ? n : null, text: plain(l.slice(1)) });
+        if (t !== "add") o++; if (t !== "del") n++;
+      }
+    }
+    const side = c.side || "new";
+    const k = rows.findIndex(r => (side === "old" ? r.t === "del" : r.t === "add") && r.text.includes(c.match));
+    if (k < 0) return null;
+    const span = [rows[k]];
+    for (let j = k + 1; span.length < (c.count || 1) && j < rows.length; j++) if (rows[j].t !== (side === "old" ? "add" : "del")) span.push(rows[j]);
+    const num = r => side === "old" ? r.o : r.n;
+    return { line: num(span[0]), end: num(span[span.length - 1]), rows: span };
+  }
+  /* Code as the prompt quotes it: tabs as 4 spaces, common indent removed. */
+  function quote(texts) {
+    const ls = texts.map(t => t.replace(/^\t+/, m => "    ".repeat(m.length)));
+    const ind = Math.min(...ls.filter(l => l.trim()).map(l => l.match(/^ */)[0].length));
+    return ls.map(l => l.slice(ind));
+  }
+  for (const c of comments) {
+    const a = anchor(VIEW_FILES[c.view].find(f => f.path === c.file), c);
+    if (!a) throw new Error("comment " + c.id + " has no line in its view");
+    c.line = a.line; c.end = a.end;
+    c.code = quote(c.was ? [c.was] : a.rows.map(r => r.text));
+    c.kind = (c.side === "old" ? "removed line" : "added line") + (c.end > c.line ? "s" : "");
+  }
+
+  Object.assign(window, { LLMVET_DATA: { files, commits, overall, comments, commitDetails, uncommitted, VIEW_FILES, anchor } });
 })();

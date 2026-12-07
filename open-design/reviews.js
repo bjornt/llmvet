@@ -5,7 +5,7 @@
   const TRUST = { host: { name: "host", trusted: true }, sandboxes: { name: "sandboxes", trusted: false } };
   const ROWS = PAGE.empty ? [] : [
     { repo: "llmvet", branch: "sandbox/new-ux", scope: "uncommitted changes", scopeText: true, src: "host", claim: "host", state: "open", isNew: true, n: 0, opened: "just now", href: "review-dark.html" },
-    { repo: "payments-api", branch: "agent/oauth-refresh", scope: "main..", src: "sandboxes", claim: "sandbox-oauth-1", state: "open", conn: "connected", n: 7, opened: "25 min ago", href: "review-dark.html" },
+    { repo: "payments-api", branch: "agent/oauth-refresh", scope: "main..", src: "sandboxes", claim: "sandbox-oauth-1", state: "open", conn: "connected", n: (window.LLMVET_DATA || { comments: [] }).comments.length, opened: "25 min ago", href: "review-dark.html" },
     { repo: "payments-api", branch: "agent/rate-limit", scope: "main..", src: "sandboxes", claim: "sandbox-ratelimit-2", state: "open", conn: "disconnected", n: 2, opened: "1 h ago", href: "review-state-disconnected.html" },
     { repo: "payments-api", branch: "agent/oauth-refresh", scope: "@{upstream}..", src: "host", claim: "host", state: "changes", n: 4, opened: "yesterday", href: "review-done-changes.html" },
     { repo: "llmvet", branch: "main", scope: "v0.4.0..", src: "host", claim: "host", state: "approved", n: 0, opened: "3 days ago", href: "review-done-approved.html" },

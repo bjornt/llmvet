@@ -20,18 +20,19 @@
     unknown: ["sig unknown", "sig-unknown", "Signed with an unknown key"], none: ["sig", "nosig", "Unsigned"],
   };
   const sig = s => el("span", { class: SIG[s][0], title: SIG[s][2], "aria-label": SIG[s][2] }, icon(SIG[s][1]));
+  const cnt = v => window.LLMVET_DATA.comments.filter(c => c.view === v).length;
   const cc = n => n ? el("span", { class: "ccount", title: `${n} comment${n > 1 ? "s" : ""}` }, icon("comment"), String(n)) : el("span");
   const szb = (a, d) => { const t = Math.min(28, Math.round(Math.log2(a + d + 1) * 4)); return el("span", { class: "szb", title: `+${a} ${MINUS}${d}` }, el("b", { style: `width:${Math.round(t * a / (a + d || 1))}px` }), el("b", { style: `width:${Math.round(t * d / (a + d || 1))}px` })); };
 
   const UNC = [
-    { id: "unstaged", name: "Unstaged", add: 25, del: 1, c: 2 },
-    { id: "staged", name: "Staged", add: 12, del: 2, c: 1 },
+    { id: "unstaged", name: "Unstaged", add: 25, del: 1, c: cnt("Unstaged") },
+    { id: "staged", name: "Staged", add: 12, del: 2, c: cnt("Staged") },
   ];
   const COMMITS = [
-    { sha: "e4f5a6b", subject: "Add token refresh tests", time: "2h", sig: "good", add: 120, del: 0, c: 0 },
-    { sha: "c3d4e5f", subject: "Validate token expiry before refresh", time: "2h", sig: "good", add: 34, del: 9, c: 2 },
-    { sha: "b2c3d4e", subject: "fix", time: "3h", sig: "none", add: 3, del: 3, c: 1 },
-    { sha: "a1b2c3d", subject: "Add OAuth callback handler", time: "3h", sig: "good", add: 88, del: 4, c: 0 },
+    { sha: "e4f5a6b", subject: "Add token refresh tests", time: "2h", sig: "good", add: 120, del: 0, c: cnt("e4f5a6b") },
+    { sha: "c3d4e5f", subject: "Validate token expiry before refresh", time: "2h", sig: "good", add: 34, del: 9, c: cnt("c3d4e5f") },
+    { sha: "b2c3d4e", subject: "fix", time: "3h", sig: "none", add: 3, del: 3, c: cnt("b2c3d4e") },
+    { sha: "a1b2c3d", subject: "Add OAuth callback handler", time: "3h", sig: "good", add: 88, del: 4, c: cnt("a1b2c3d") },
   ];
 
   /* opts: sel [from,to] by id, hover id, focus id, disabled ids, out (bool), extra rows, details (bool) */
@@ -100,14 +101,14 @@
   }
 
   const STATES = [
-    { n: 1, t: "Default, row hovered", d: "Hover lightens the row; after a short delay a tooltip shows the full subject, author and size. The default view on open is all commits in the range.", o: { sel: ["e4f5a6b", "a1b2c3d"], hover: "c3d4e5f", tip: true, inView: "3 in view" } },
+    { n: 1, t: "Default, row hovered", d: "Hover lightens the row; after a short delay a tooltip shows the full subject, author and size. The default view on open is all commits in the range.", o: { sel: ["e4f5a6b", "a1b2c3d"], hover: "c3d4e5f", tip: true, inView: `${cnt("range")} in view` } },
     { n: 2, t: "One commit selected", d: "Click selects a single layer. A single row gets the fill and left bar but no band.", o: { sel: ["c3d4e5f", "c3d4e5f"] } },
-    { n: 3, t: "Range a1b2c3d–e4f5a6b", d: "One continuous band from the first row to the last. The 2px left bar marks the selection without relying on the fill colour.", o: { sel: ["e4f5a6b", "a1b2c3d"], inView: "3 in view" } },
+    { n: 3, t: "Range a1b2c3d–e4f5a6b", d: "One continuous band from the first row to the last. The 2px left bar marks the selection without relying on the fill colour.", o: { sel: ["e4f5a6b", "a1b2c3d"], inView: `${cnt("range")} in view` } },
     { n: 4, t: "Keyboard focus, not selected", d: "A neutral ring on b2c3d4e; c3d4e5f stays selected. ↑/↓ move focus, Shift+↑/↓ extend, Enter applies.", o: { sel: ["c3d4e5f", "c3d4e5f"], focus: "b2c3d4e" } },
     { n: 5, t: "Shift-click across HEAD", d: "From the range in state 3, Shift-click on Staged starts a new selection instead of extending across HEAD.", o: { sel: ["staged", "staged"], hint: "New selection at Staged. A view can't span commits and uncommitted changes." } },
-    { n: 6, t: "Empty layer", d: "Staged has no changes: dashed dot, “no changes”, aria-disabled, skipped by click and arrow keys.", o: { sel: ["e4f5a6b", "a1b2c3d"], disabled: ["staged"], inView: "3 in view" } },
+    { n: 6, t: "Empty layer", d: "Staged has no changes: dashed dot, “no changes”, aria-disabled, skipped by click and arrow keys.", o: { sel: ["e4f5a6b", "a1b2c3d"], disabled: ["staged"], inView: `${cnt("range")} in view` } },
     { n: 7, t: "No range given", d: "llmvet without arguments: recent history is greyed out below HEAD but can still be selected and viewed.", o: { out: true, sel: ["b2c3d4e", "b2c3d4e"] } },
-    { n: 8, t: "New commit arrives", d: "f6a7b8c lands on top with a “new” marker and HEAD moves above it. The selection keeps its meaning; it doesn't grow.", o: { sel: ["e4f5a6b", "a1b2c3d"], inView: "3 in view", extra: [{ sha: "f6a7b8c", subject: "Handle refresh errors", time: "2m", sig: "good", add: 18, del: 4, c: 0, isNew: true }] } },
+    { n: 8, t: "New commit arrives", d: "f6a7b8c lands on top with a “new” marker and HEAD moves above it. The selection keeps its meaning; it doesn't grow.", o: { sel: ["e4f5a6b", "a1b2c3d"], inView: `${cnt("range")} in view`, extra: [{ sha: "f6a7b8c", subject: "Handle refresh errors", time: "2m", sig: "good", add: 18, del: 4, c: 0, isNew: true }] } },
     { n: 9, t: "Row details", d: "Signature badges, a merge commit (compared with first parent), an author badge where the author differs, change-size bars, comment counts, and the Uncommitted / All commits group controls. Sidebar widened to 440px.", wide: true,
       o: { details: true, sel: ["c3d4e5f", "c3d4e5f"], legend: sigLegend, commits: [
         COMMITS[0], COMMITS[1],

@@ -125,18 +125,15 @@
   const commitFiles = { e4f5a6b: ["refresh_test.go"], c3d4e5f: ["token.go", "errors.go"], b2c3d4e: ["callback.go"], a1b2c3d: ["callback.go", "routes.go", "go.mod", "go.sum"], "0f1e2d3": [] };
   const LAST = stackRows.length - 1;
 
-  /* Views with modelled diff content. `place` says where comments from other
-   * views land in this view: inline at their translated line, or at the file
-   * header with a reason (UX §3.3). */
+  /* Views with modelled diff content. Where other views' comments land is
+   * computed from the comments' anchors (UX §3.3), see placement() below. */
   const VIEWS = {
-    range: { files: D.files, place: { o1: { mode: "inline" }, o2: { mode: "header" } } },
-    c3d4e5f: { files: D.files.filter(f => commitFiles.c3d4e5f.includes(f.path.split("/").pop())), place: { c2: { mode: "inline" }, o2: { mode: "header" } } },
-    Uncommitted: { files: D.uncommitted, place: {
-      o2: { mode: "inline", side: "new", line: 47 }, o3: { mode: "inline", side: "new", line: 14 }, o4: { mode: "inline", side: "new", line: 1 },
-      c2: { mode: "header", reason: "outside the shown hunks" }, n2: { mode: "header", reason: "outside the shown hunks" }, n1: { mode: "header", reason: "line removed since" } } },
+    range: { files: D.files },
+    c3d4e5f: { files: D.VIEW_FILES.c3d4e5f },
+    Uncommitted: { files: D.uncommitted },
   };
-  if (PAGE.attention) VIEWS.b2c3d4e = { files: D.files.filter(f => f.path.endsWith("callback.go")), place: {} };
-  if (PAGE.emptyCommit) VIEWS["0f1e2d3"] = { files: [], place: {} };
+  if (PAGE.attention) VIEWS.b2c3d4e = { files: D.VIEW_FILES.b2c3d4e };
+  if (PAGE.emptyCommit) VIEWS["0f1e2d3"] = { files: [] };
   const VIEW_LABEL = { range: "a1b2c3d–e4f5a6b", Unstaged: "Unstaged", Staged: "Staged", Uncommitted: "Uncommitted" };
   const VIEW_SEL = { range: [2, 5], Unstaged: [0, 0], Staged: [1, 1], Uncommitted: [0, 1] };
   stackRows.forEach((r, i) => { if (r.group === "com") VIEW_SEL[r.sha] = [i, i]; });
@@ -151,33 +148,39 @@
     collapsed: new Set(["range:cmd/server/routes.go"]),
     openOther: new Set(), openHeader: new Set(),
     composer: null, activeFile: null, theme: null,
-    comments: D.comments.concat(PAGE.later ? D.laterComments : []).map(c => ({ ...c })),
+    comments: D.comments.map(c => ({ ...c, code: c.code.slice() })),
   };
-  // Resolve text anchors to line numbers in the comment's own view.
-  for (const c of S.comments) {
-    if (!c.match) continue;
-    const f = (VIEWS[c.view] || VIEWS.range).files.find(f => f.path === c.file);
-    const side = c.side || "new";
-    for (const h of f.hunks) {
-      let o = h.o, n = h.n;
-      for (const l of h.lines) {
-        if (side === "new" && l[0] !== "-" && plain(l).includes(c.match)) c.line = n;
-        if (side === "old" && l[0] !== "+" && plain(l).includes(c.match)) c.line = o;
-        if (l[0] !== "-") n++; if (l[0] !== "+") o++;
-      }
-    }
-  }
   const viewId = () => SEL_VIEW[`${S.sel.a}-${S.sel.b}`] || `r${S.sel.a}-${S.sel.b}`;
   const view = () => VIEWS[viewId()];
   const isModelled = () => !!view();
   const files = () => { const v = view(); return v ? v.files.filter(f => !(S.hideUntracked && f.untracked)) : []; };
-  const ownComments = () => S.comments.filter(c => c.view === viewId());
+  /* A comment is the view's own if it was written there; the Uncommitted view
+   * owns the comments of both its layers. */
+  const LAYERS = ["Unstaged", "Staged"];
+  const isOwn = (c, v = viewId()) => c.view === v || (v === "Uncommitted" && LAYERS.includes(c.view));
+  const ownComments = () => S.comments.filter(c => isOwn(c));
+  const inlineOwn = () => ownComments().filter(c => !c.outdated);
   const vkey = p => viewId() + ":" + p;
-  /* Other-view comments placed in the current view, merged with their placement. */
+  /* Where comment c shows in view v (UX §3.3), or null:
+   * - outdated: at the file header, "outdated";
+   * - own: inline at its own lines;
+   * - its line exists in this view's diff: inline, collapsed, at that line;
+   * - written in an uncommitted layer and shown in a commit view whose file differs: header, "line changed since". */
+  function placement(c, v) {
+    const V = VIEWS[v]; if (!V) return null;
+    const f = V.files.find(f => f.path === c.file); if (!f) return null;
+    if (c.outdated) return { mode: "header", reason: "outdated" };
+    if (isOwn(c, v)) return { mode: "own" };
+    const a = D.anchor(f, c);
+    if (a) return { mode: "inline", side: c.side, line: a.end };
+    if (LAYERS.includes(c.view) && !LAYERS.includes(v) && v !== "Uncommitted") return { mode: "header", reason: "line changed since" };
+    return null;
+  }
+  /* Comments placed in the current view in a mode other than own-inline. */
   function placed(mode) {
-    const v = view(); if (!v || !S.showOther) return [];
-    return S.comments.filter(c => c.view !== viewId() && v.place[c.id] && v.place[c.id].mode === mode)
-      .map(c => ({ ...c, at: { side: v.place[c.id].side || c.side, line: v.place[c.id].line || c.line }, reason: v.place[c.id].reason || c.reason }));
+    if (!view() || (!S.showOther && mode === "inline")) return [];
+    return S.comments.map(c => ({ c, p: placement(c, viewId()) })).filter(x => x.p && x.p.mode === mode && (S.showOther || isOwn(x.c)))
+      .map(({ c, p }) => ({ ...c, at: { side: p.side || c.side, line: p.line || c.end }, reason: p.reason }));
   }
   const countFor = id => S.comments.filter(c => c.view === id).length;
 
@@ -386,7 +389,7 @@
       if (dir && dir !== lastDir) t.append(el("div", { class: "trow dir", role: "treeitem", "aria-expanded": "true" }, icon("chev-d"), el("span", { class: "fname" }, safe(dir + "/"))));
       lastDir = dir;
       const st = fileStats(f), own = ownComments().filter(c => c.file === f.path).length;
-      const other = placed("inline").concat(placed("header")).filter(c => c.file === f.path).length;
+      const other = placed("inline").concat(placed("header")).filter(c => c.file === f.path && !isOwn(c)).length;
       const viewed = S.viewed.has(vkey(f.path));
       const hidden = f.hunks.some(h => h.lines.some(l => INVIS.test(l)));
       t.append(el("button", { class: "trow" + (viewed ? " viewed" : "") + (S.activeFile === f.path ? " active" : ""), role: "treeitem", style: dir ? "padding-left:18px" : null, "data-path": f.path, "data-od-id": "tree-" + f.path.replace(/[^\w]+/g, "-"), onclick: () => scrollToFile(f.path), title: f.path },
@@ -434,7 +437,7 @@
       onclick: e => { e.stopPropagation(); openComposer({ file, side, line }); } }, icon("plus"));
   }
   function threadsFor(file, side, line) {
-    const own = ownComments().filter(c => c.file === file && c.side === side && c.line === line);
+    const own = inlineOwn().filter(c => c.file === file && c.side === side && c.end === line);
     const others = placed("inline").filter(c => c.file === file && c.at.side === side && c.at.line === line);
     const comp = S.composer && S.composer.file === file && S.composer.side === side && S.composer.line === line && !S.composer.editId;
     if (!own.length && !others.length && !comp) return null;
@@ -449,9 +452,10 @@
     s.split(/(`[^`]+`)/).forEach(p => f.append(p.startsWith("`") && p.endsWith("`") && p.length > 2 ? el("code", { text: p.slice(1, -1) }) : document.createTextNode(p)));
     return f;
   }
+  const lineLabel = c => (c.side === "old" ? "old " : "") + (c.end > c.line ? `lines ${c.line}–${c.end}` : `line ${c.line}`);
   function ownComment(c) {
     return el("div", { class: "comment", id: "cm-" + c.id, "data-cid": c.id, "data-od-id": "comment-" + c.id },
-      el("div", { class: "chead" }, el("span", { class: "who", text: "You" }), el("span", { text: c.age === "now" ? "just now" : c.age + " ago" }), el("span", { class: "loc", text: `${c.side === "old" ? "old line" : "line"} ${c.line}` }),
+      el("div", { class: "chead" }, el("span", { class: "who", text: "You" }), el("span", { text: c.age === "now" ? "just now" : c.age + " ago" }), el("span", { class: "loc", text: lineLabel(c) }),
         el("span", { class: "acts" },
           el("button", { class: "btn quiet", onclick: () => openComposer({ file: c.file, side: c.side, line: c.line, editId: c.id }) }, icon("pencil"), "Edit"),
           el("button", { class: "btn quiet danger", onclick: () => { S.comments = S.comments.filter(x => x.id !== c.id); renderAll(); toast("Comment deleted"); } }, icon("trash"), "Delete"))),
@@ -470,15 +474,23 @@
           el("span", { class: "preview" }, bodyFrag(c.body))),
         el("button", { class: "goto", onclick: () => { select(vs[0], vs[1]); toast(`Switched to ${viewLabel(c.view)}`); } }, "Go to view", icon("arrow"))),
       el("div", { class: "obody" }, bodyFrag(c.body),
-        el("span", { class: "ometa" }, `Written on ${c.file.split("/").pop()}:${c.line} in ${viewLabel(c.view)}` + (c.reason ? ` · ${c.reason}` : c.at && c.at.line !== c.line ? ` · translated to line ${c.at.line}` : " · placed here by line translation") + ". Edit it in its own view.")));
+        el("span", { class: "ometa" }, `Written on ${c.file.split("/").pop()}:${c.end > c.line ? c.line + "–" + c.end : c.line} in ${viewLabel(c.view)}` + (c.reason ? ` · ${c.reason}` : c.at && c.at.line !== c.line ? ` · translated to line ${c.at.line}` : " · placed here by line translation") + ". Edit it in its own view.")));
     return box;
+  }
+  function newComment(at, body) {
+    const f = files().find(f => f.path === at.file);
+    let row = null;
+    for (const h of f.hunks) for (const r of prepLines(h)) if ((at.side === "old" ? r.o : r.n) === at.line && r.t !== (at.side === "old" ? "add" : "del")) row = row || r;
+    const view = viewId() === "Uncommitted" ? (f.layer === "staged" ? "Staged" : "Unstaged") : viewId();
+    return { id: "n" + Date.now(), view, file: at.file, side: at.side, line: at.line, end: at.line, body, age: "now",
+      code: [plain(row.text).trim()], kind: row.t === "del" ? "removed line" : row.t === "add" ? "added line" : "unchanged line" };
   }
   function composer(edit) {
     return window.LLMVET_REVIEW.composerEl({
       value: edit ? edit.body : "", edit: !!edit, where: edit ? (edit.side === "old" ? "old line " : "line ") + edit.line : null,
       onSave: v => {
         if (edit) edit.body = v;
-        else S.comments.push({ id: "n" + Date.now(), view: viewId(), file: S.composer.file, side: S.composer.side, line: S.composer.line, body: v, age: "now" });
+        else S.comments.push(newComment(S.composer, v));
         S.composer = null; renderAll();
       },
       onCancel: () => { S.composer = null; renderAll(); },
@@ -573,12 +585,12 @@
         fileEl.append(el("div", { class: "fother", "data-od-id": "file-other-comments-" + idx },
           el("button", { class: "fother-toggle", "aria-expanded": String(open), onclick: () => { open ? S.openHeader.delete(f.path) : S.openHeader.add(f.path); renderAll(); } },
             el("span", { class: "chev" }, icon("chev")), icon("comment"),
-            `${headerOthers.length} comment${headerOthers.length > 1 ? "s" : ""} on this file in other views`,
+            headerOthers.every(c => isOwn(c)) ? `${headerOthers.length} outdated comment${headerOthers.length > 1 ? "s" : ""} on this file` : `${headerOthers.length} comment${headerOthers.length > 1 ? "s" : ""} on this file in other views`,
             el("span", { class: "reason", text: "· " + headerReason(headerOthers) })),
           list));
       }
       const body = el("div", { class: "fbody" });
-      const hl = new Set(ownComments().filter(c => c.file === f.path).map(c => c.side + c.line));
+      const hl = new Set(inlineOwn().filter(c => c.file === f.path).flatMap(c => Array.from({ length: c.end - c.line + 1 }, (_, k) => c.side + (c.line + k))));
       if (!collapsed && f.kind) body.append(fileCard(f));
       else if (!collapsed) (S.layout === "split" ? renderSplit : renderUnified)(f, body, hl);
       fileEl.append(body);
@@ -587,7 +599,7 @@
   }
 
   function headerReason(list) {
-    if (list.length === 1) { const c = list[0]; return `${viewLabel(c.view)}: line ${c.line}, ${c.reason}`; }
+    if (list.length === 1) { const c = list[0]; return `${viewLabel(c.view)}: ${lineLabel(c)}, ${c.reason}`; }
     const by = {}; list.forEach(c => { by[c.reason] = (by[c.reason] || 0) + 1; });
     return Object.entries(by).map(([r, n]) => `${n} ${r}`).join(", ");
   }
@@ -637,10 +649,10 @@
     const f = scroller.querySelector(`.file[data-path="${CSS.escape(p)}"]`); if (!f) return;
     scroller.scrollTop = f.offsetTop - 12;
   }
-  function scrollToLine(p, n) {
+  function scrollToLine(p, n, side = "new") {
     S.collapsed.delete(vkey(p)); renderAll();
     const f = scroller.querySelector(`.file[data-path="${CSS.escape(p)}"]`);
-    const r = f && f.querySelector(`[data-line="new${n}"]`);
+    const r = f && (f.querySelector(`[data-line="${side}${n}"]`) || f.querySelector(`[data-old="${side}${n}"]`));
     if (r) { scroller.scrollTop = r.offsetTop - 160; r.classList.add("hl"); }
   }
 
@@ -663,12 +675,14 @@
       onClose: () => closeDrawer(),
       onNavigate: c => {
         closeDrawer();
-        const vs = VIEW_SEL[c.view]; if (vs && SEL_VIEW[S.sel.a + "-" + S.sel.b] !== c.view) select(vs[0], vs[1]);
-        const f = files().find(f => f.path === c.path);
-        if (f) scrollToLine(c.path, parseInt(c.line, 10)); else toast(`${c.path}:${c.line} in ${viewLabel(c.view)}`);
+        const target = LAYERS.includes(c.view) ? "Uncommitted" : c.view, vs = VIEW_SEL[target];
+        if (vs && viewId() !== target) select(vs[0], vs[1]);
+        const f = VIEWS[target] && files().find(f => f.path === c.path);
+        if (f) scrollToLine(c.path, c.start, c.side); else toast(`${c.path}:${c.line} in ${viewLabel(c.view)}`);
       },
       onFinish: kind => { location.href = { changes: "review-done-changes.html", notes: "review-done-notes.html", approved: "review-done-approved.html", discarded: "index.html" }[kind]; },
-      onCount: n => { $("#reviewCount").textContent = String(n); },
+      comments: S.comments,
+      onChange: (ch, it) => { if (ch.type === "delete") S.comments = S.comments.filter(c => c.id !== ch.id); else { const c = S.comments.find(c => c.id === ch.id); if (c && it) c.body = it.body; } renderAll(); },
     });
     document.body.append(drawer);
     $("#reviewBtn").setAttribute("aria-expanded", "true");

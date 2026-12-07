@@ -2,27 +2,34 @@
  * Shared by the review screens, the drawer variants sheet and the end states.
  * Everything from the repository (paths, code) is inserted as text. */
 (function () {
-  /* ─── The review on these screens: 7 comments in 4 views + overall ─── */
-  const REVIEW = {
-    scope: "main..", branch: "agent/oauth-refresh", head: "e4f5a6b", base: "9f8e7d6",
-    overall: "Good direction. Please give b2c3d4e a descriptive message.",
-    comments: [
-      { id: "r1", view: "Unstaged", path: "internal/auth/token.go", line: "58", kind: "added line", code: ['log.Printf("refresh: %v", tok)'], body: "Remove this debug log before committing." },
-      { id: "r2", view: "Staged", path: "docs/auth.md", line: "3", kind: "added line", outdated: true, code: ["Refresh tokens are long-lived."], body: "Mention that refresh tokens rotate." },
-      { id: "r3", view: "range", path: "internal/auth/callback.go", line: "42", kind: "added line", code: ["if tok.Expiry.Before(now) {"], body: "Why not reuse validateToken()?" },
-      { id: "r4", view: "range", path: "internal/auth/refresh_test.go", line: "30", kind: "added line", code: ["func TestRefreshValidToken(t *testing.T) {"], body: "Add a case for an already-expired token." },
-      { id: "r5", view: "range", path: "internal/auth/token.go", line: "10-14", kind: "added lines", code: ["func refresh(tok *Token) error {", "    if tok == nil {", "        return errNilToken", "    }", "    return provider.Refresh(tok)"], body: "This block duplicates the helper in util.go." },
-      { id: "r6", view: "c3d4e5f", path: "internal/auth/errors.go", line: "12", kind: "added line", code: ['return fmt.Errorf("token expired: %v", err)'], body: "Wrap this with %w so callers can errors.Is it." },
-      { id: "r7", view: "c3d4e5f", path: "internal/auth/token.go", line: "57", kind: "removed line", code: ["return tok.Refresh(ctx)"], body: "Was anything else relying on the silent refresh?" },
-    ],
-  };
-  const VIEWS = {
-    Unstaged: { name: "Unstaged", ui: true, prompt: "Unstaged" },
-    Staged: { name: "Staged", ui: true, prompt: "Staged" },
-    range: { name: "a1b2c3d–e4f5a6b", sub: "4 commits", prompt: "Commits a1b2c3d^..e4f5a6b (4 commits)" },
-    c3d4e5f: { name: "c3d4e5f", sub: "Validate token expiry before refresh", prompt: "Commit c3d4e5f (Validate token expiry before refresh)" },
-  };
-  const ORDER = ["Unstaged", "Staged", "range", "c3d4e5f"];
+  /* ─── The review. Comments come from the one list in review-data.js
+   * (window.LLMVET_DATA.comments); nothing here is hard-coded per comment. ─── */
+  const D = window.LLMVET_DATA || { comments: [], commits: [], overall: "" };
+  const REVIEW = { scope: "main..", branch: "agent/oauth-refresh", head: D.commits[0] ? D.commits[0].sha : "", base: "9f8e7d6", overall: D.overall };
+  /* Drawer/prompt shape of a data comment. */
+  const toItem = c => ({ id: c.id, view: c.view, path: c.file, side: c.side, start: c.line, line: c.end > c.line ? `${c.line}-${c.end}` : String(c.line),
+    kind: c.kind, outdated: !!c.outdated, code: c.code || [], body: c.body });
+  Object.defineProperty(REVIEW, "comments", { enumerable: true, get: () => D.comments.map(toItem) });
+
+  /* View names. Commit views are a single SHA or "range" (the selected run). */
+  const RANGE = (() => { const cs = D.commits; if (!cs.length) return null; const nw = cs[0].sha, old = cs[cs.length - 1].sha;
+    return { name: `${old}–${nw}`, sub: `${cs.length} commits`, prompt: `Commits ${old}^..${nw} (${cs.length} commits)` }; })();
+  function viewMeta(v) {
+    if (v === "Unstaged" || v === "Staged") return { name: v, ui: true, prompt: v };
+    if (v === "range" && RANGE) return RANGE;
+    const cm = D.commits.find(x => x.sha === v);
+    return { name: v, sub: cm ? cm.subject : "", prompt: `Commit ${v}${cm ? ` (${cm.subject})` : ""}` };
+  }
+  const VIEWS = new Proxy({}, { get: (_, v) => viewMeta(String(v)) });
+  /* Unstaged, Staged, then commit views newest first (a view sorts by its newest commit). */
+  function viewRank(v) {
+    if (v === "Unstaged") return 0; if (v === "Staged") return 1;
+    const i = v === "range" ? 0 : D.commits.findIndex(x => x.sha === v);
+    return 2 + (i < 0 ? 99 : i) + (v === "range" ? 0 : 0.5);
+  }
+  const viewsOf = comments => [...new Set(comments.map(c => c.view))].sort((a, b) => viewRank(a) - viewRank(b));
+  const ordered = comments => comments.slice().sort((a, b) => viewRank(a.view) - viewRank(b.view) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) || a.start - b.start);
+  const ORDER = { get list() { return viewsOf(REVIEW.comments); } };
   const FIRST = {
     changes: "The reviewer left the following comments on your changes. Address each one, then re-run the review.",
     approve: "The reviewer approved your changes and left the following notes. No changes are required.",
@@ -33,10 +40,10 @@
     if (!comments.length && !overall.trim()) return "";
     const out = [FIRST[framing], "", `Review of ${REVIEW.scope} on branch ${REVIEW.branch} (HEAD ${REVIEW.head}, base ${REVIEW.base}).`, ""];
     if (overall.trim()) { out.push("Overall:", ...overall.trim().split("\n").map(l => "> " + l), ""); }
-    const sorted = ORDER.flatMap(v => comments.filter(c => c.view === v));
-    for (const c of sorted) {
-      out.push(`${VIEWS[c.view].prompt}: ${c.path}:${c.line} (${c.kind}${c.outdated ? ", outdated: these lines changed since the comment" : ""})`);
-      c.code.forEach(l => out.push("    " + l));
+    for (const c of ordered(comments)) {
+      out.push(`${viewMeta(c.view).prompt}: ${c.path}:${c.line} (${c.kind}${c.outdated ? ", outdated: these lines changed since the comment" : ""})`);
+      const code = c.code.length > 5 ? [...c.code.slice(0, 4), `… (${c.code.length - 4} more lines)`] : c.code;
+      code.forEach(l => out.push("    " + l));
       c.body.split("\n").forEach(l => out.push("> " + l));
       out.push("");
     }
@@ -84,8 +91,8 @@
         el("b", { text: "No comments yet" }), el("span", { text: "Hover a line in the diff and click + to comment. You can still approve without comments." }))));
       return box;
     }
-    for (const v of ORDER) {
-      const list = comments.filter(c => c.view === v); if (!list.length) continue;
+    for (const v of viewsOf(comments)) {
+      const list = ordered(comments.filter(c => c.view === v));
       const g = el("section", { class: "dr-group", "data-od-id": "review-group-" + v.toLowerCase(), "aria-label": VIEWS[v].name }, viewHead(v, list.length));
       for (const c of list) g.append(item(c, opts));
       box.append(g);
@@ -157,7 +164,7 @@
 
   /* The drawer. opts: { framing, copied, discardOpen, empty, focusApprove, onClose, onNavigate, onFinish, staticFrame } */
   function renderDrawer(opts = {}) {
-    const st = { comments: opts.empty ? [] : REVIEW.comments.map(c => ({ ...c, code: c.code.slice() })), overall: opts.empty ? "" : REVIEW.overall };
+    const st = { comments: opts.empty ? [] : (opts.comments ? opts.comments.map(toItem) : REVIEW.comments), overall: opts.empty ? "" : REVIEW.overall };
     const root = el("aside", { class: "drawer" + (opts.staticFrame ? " static" : ""), role: "dialog", "aria-label": "Review", "data-od-id": "review-drawer" });
     function build() {
       root.textContent = "";
@@ -194,7 +201,7 @@
         el("div", { class: "dr-body" },
           el("section", { class: "dr-sec", "data-od-id": "overall-comment" }, el("label", { class: "label", for: overall.id, text: "Overall comment" }), overall),
           el("section", { class: "dr-sec", "data-od-id": "review-comments" }, el("div", { class: "dr-sechead" }, el("span", { class: "label", text: "Comments" }), el("span", { class: "mono muted", text: String(n) }), el("span", { class: "spacer" }), n ? el("span", { class: "hint", text: "Click a comment to open it in the diff" }) : null),
-            renderGroups({ comments: st.comments, onNavigate: opts.onNavigate, onChange: ch => { if (ch.type === "delete") st.comments = st.comments.filter(c => c.id !== ch.id); build(); opts.onCount && opts.onCount(st.comments.length); } })),
+            renderGroups({ comments: st.comments, onNavigate: opts.onNavigate, onChange: ch => { if (ch.type === "delete") st.comments = st.comments.filter(c => c.id !== ch.id); opts.onChange && opts.onChange(ch, st.comments.find(c => c.id === ch.id)); build(); } })),
           prompt.el),
         el("footer", { class: "dr-foot" }, el("div", { class: "dr-discard" }, discard, pop), el("span", { class: "spacer" }), approve, submit));
       if (opts.focusApprove && n) preview("approve");
@@ -248,5 +255,5 @@
     return box;
   }
 
-  window.LLMVET_REVIEW = { REVIEW, VIEWS, ORDER, FIRST, promptText, renderDrawer, renderGroups, renderPrompt, composerEl, el, icon };
+  window.LLMVET_REVIEW = { REVIEW, VIEWS, ORDER, toItem, ordered, viewMeta, FIRST, promptText, renderDrawer, renderGroups, renderPrompt, composerEl, el, icon };
 })();
