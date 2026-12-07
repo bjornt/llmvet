@@ -511,18 +511,6 @@ func (s *GitSource) historyStart(ctx context.Context) (string, error) {
 	return s.parentOf(ctx, base), nil
 }
 
-// signature returns a commit's signature status: a cached result, or
-// pending. Checking is slow, so it only runs in CheckSignatures.
-func (s *GitSource) signature(ctx context.Context, sha string) Signature {
-	s.mu.Lock()
-	sig, ok := s.sigs[sha]
-	s.mu.Unlock()
-	if !ok {
-		return Signature{Status: SigPending}
-	}
-	return sig
-}
-
 // CheckSignatures checks the signatures of a stack's commits, newest first,
 // and of its base, updating the stack in place. A commit whose check fails
 // keeps its status; results are cached, so a later stack reports them.
