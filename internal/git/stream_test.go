@@ -70,8 +70,10 @@ func TestRun_OversizedOutputReturnsNoPartialOutput(t *testing.T) {
 	}
 }
 
-// processesMentioning returns the ids of processes whose command line
-// holds needle.
+// processesMentioning returns the ids of processes whose command line holds
+// needle. /proc/<pid>/cmdline separates arguments with NUL, so a needle
+// with an argument boundary must hold one ("sleep\x00987654", not
+// "sleep 987654").
 func processesMentioning(needle string) []int {
 	var pids []int
 	entries, err := os.ReadDir("/proc")
@@ -84,7 +86,7 @@ func processesMentioning(needle string) []int {
 			continue
 		}
 		cmdline, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
-		if err == nil && strings.Contains(string(cmdline), needle) {
+		if err == nil && bytes.Contains(cmdline, []byte(needle)) {
 			pids = append(pids, pid)
 		}
 	}
@@ -111,7 +113,7 @@ func TestRun_TimeoutKillsChildProcesses(t *testing.T) {
 	if err := os.Chmod(filter, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { killLeftovers("sleep 987654") })
+	t.Cleanup(func() { killLeftovers("sleep\x00987654") })
 	mustWrite(t, filepath.Join(root, ".gitattributes"), "f filter=slow\n")
 	mustWrite(t, filepath.Join(root, "f"), "one\n")
 	git(t, root, "add", "f", ".gitattributes")
@@ -135,7 +137,7 @@ func TestRun_TimeoutKillsChildProcesses(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		if pids := processesMentioning("sleep 987654"); len(pids) == 0 {
+		if pids := processesMentioning("sleep\x00987654"); len(pids) == 0 {
 			return
 		} else if time.Now().After(deadline) {
 			t.Errorf("the filter's processes %v survived the timeout", pids)
@@ -268,7 +270,7 @@ func TestRun_ReportsCancelledAndTimedOut(t *testing.T) {
 	old := Timeout
 	Timeout = 5 * time.Second
 	t.Cleanup(func() { Timeout = old })
-	t.Cleanup(func() { killLeftovers("sleep 60") })
+	t.Cleanup(func() { killLeftovers("sleep\x0060") })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
