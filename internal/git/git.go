@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -33,7 +34,13 @@ var ErrTooLarge = errors.New("git output too large")
 // one.
 const DefaultOutputCap = 32 << 20
 
-const maxStderr = 64 << 10
+// maxStderr bounds the stderr kept for an error message.
+const (
+	maxStderr = 64 << 10
+	// drainGrace bounds how long Stream waits to learn whether a reader that
+	// returned consumed all of a command's output, and for stderr to drain.
+	drainGrace = 200 * time.Millisecond
+)
 
 // pinnedArgs precede every command. core.quotePath=true keeps paths in
 // non-raw output C-quoted; log.showSignature=false stops a user config from
@@ -96,23 +103,49 @@ func Open(ctx context.Context, dir string) (*Runner, error) {
 
 // Run runs a Git command with the pinned settings and environment, writes
 // input to its stdin (when not nil) and returns at most max bytes of stdout.
-// It fails with ErrTooLarge when the output exceeds max, with an error
-// wrapping *exec.ExitError when Git exits non-zero, and with a timeout error
-// when the command hasn't finished within Timeout.
+// It reads no more than one byte past the cap: an output above it fails with
+// ErrTooLarge and no partial output. It fails with an error wrapping
+// *exec.ExitError when Git exits non-zero, and with a cancelled or timeout
+// error when the caller's context ends or Timeout passes first.
 func (r *Runner) Run(ctx context.Context, max int, input []byte, args ...string) ([]byte, error) {
 	var out []byte
 	err := r.Stream(ctx, max, input, func(stdout io.Reader) (int, error) {
 		var err error
-		out, err = io.ReadAll(stdout)
-		return len(out), err
+		out, err = readAll(stdout, max)
+		return min(len(out), max+1), err
 	}, args...)
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// readAll reads at most max+1 bytes: the cap, and one byte more that shows
+// the output is too large. Nothing is returned for an output above the cap.
+func readAll(r io.Reader, max int) ([]byte, error) {
+	out, err := io.ReadAll(io.LimitReader(r, int64(max)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > max {
+		return nil, ErrTooLarge
+	}
+	return out, nil
 }
 
 // Stream runs a Git command like Run and hands its stdout to read instead of
 // buffering all of it. read returns how many bytes it kept: keeping more than
 // max fails with ErrTooLarge, while skipping over output costs nothing but
 // time. A read that returns an error ends the command.
+//
+// A read that returns successfully without reaching the end of the output
+// ends the command too: it is killed and reaped at once, and its exit status
+// is never known, so Stream reports the read's result. A read that reaches
+// the end of the output gets the command's exit status.
+//
+// Git runs in a process group of its own. A command ended here, by the
+// deadline, the caller's cancellation or an early return, takes with it every
+// process it started, such as a clean or smudge filter.
 func (r *Runner) Stream(ctx context.Context, max int, input []byte, read func(io.Reader) (int, error), args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
@@ -125,31 +158,69 @@ func (r *Runner) Stream(ctx context.Context, max int, input []byte, read func(io
 	defer func() { <-r.sem }()
 
 	full := append(append([]string{"-C", r.Dir}, pinnedArgs...), args...)
-	cmd := exec.CommandContext(ctx, "git", full...)
+	// Not exec.CommandContext: its kill would end Git alone, at a time of
+	// its own choosing. The deadline is watched below and kills the group.
+	cmd := exec.Command("git", full...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = append(os.Environ(), pinnedEnv...)
 	cmd.Stdin = bytes.NewReader(input)
 	stderr := &limitWriter{limit: maxStderr}
-	stdout, err := cmd.StdoutPipe()
+	// The pipes are made here rather than with StdoutPipe, so that Wait,
+	// which closes an exec-made pipe as soon as the command exits, can't cut
+	// a reader off from output the command has already written.
+	stdout, stdoutW, err := os.Pipe()
 	if err != nil {
 		return err
 	}
-	stderrPipe, err := cmd.StderrPipe()
+	stderrPipe, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdout.Close()
+		_ = stdoutW.Close()
 		return err
 	}
+	cmd.Stdout, cmd.Stderr = stdoutW, stderrW
 	if err := cmd.Start(); err != nil {
+		_ = stdout.Close()
+		_ = stdoutW.Close()
+		_ = stderrPipe.Close()
+		_ = stderrW.Close()
 		return err
 	}
+	// The parent keeps only the read ends: output ends (EOF) once every
+	// process that holds a write end is gone.
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
 
-	// Both pipes are drained here rather than by exec, so that closing a
-	// pipe ends its drain. stop kills Git, drops both pipes and waits for it:
-	// nothing is left for a child of Git that inherited a pipe to hold up.
-	go func() { _, _ = io.Copy(stderr, stderrPipe) }()
-	stop := func() {
-		_ = cmd.Process.Kill()
+	// The command is reaped exactly once, through waitDone; every way out
+	// of Stream takes a value from it.
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+
+	// stderr is drained as it arrives, so a command that talks a lot never
+	// blocks on it. stderrDone closes once the drain has stopped; stderrText
+	// waits for it, so that what a failed command printed is whole when it
+	// is reported.
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		_, _ = io.Copy(stderr, stderrPipe)
+	}()
+	stderrText := func() string {
+		select {
+		case <-stderrDone:
+		case <-time.After(drainGrace):
+			// A process Git started still holds the pipe: read no more of it.
+			_ = stderrPipe.Close()
+			<-stderrDone
+		}
+		return stderr.String()
+	}
+	kill := func() {
+		// The group holds Git and whatever it started.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = stdout.Close()
 		_ = stderrPipe.Close()
-		_ = cmd.Wait()
+		<-waitDone
 	}
 
 	// The read runs in the background so the deadline can end it.
@@ -162,21 +233,50 @@ func (r *Runner) Stream(ctx context.Context, max int, input []byte, read func(io
 	select {
 	case res = <-readDone:
 	case <-ctx.Done():
-		stop()
-		return exitError(full, ctx, ctx.Err(), stderr.String())
+		kill()
+		return exitError(full, ctx, ctx.Err(), stderrText())
 	}
 	if res.n > max {
-		stop()
+		kill()
 		return ErrTooLarge
 	}
 	if res.err != nil {
-		stop()
+		kill()
 		return fmt.Errorf("git %s: %w", commandName(full), res.err)
 	}
-	if err := cmd.Wait(); err != nil {
-		return exitError(full, ctx, err, stderr.String())
+
+	// The reader returned. Whatever it left unread is drained with a short
+	// deadline: reaching the end of the output means it consumed everything;
+	// still waiting for more means it chose to stop, and the command is ended.
+	_ = stdout.SetReadDeadline(time.Now().Add(drainGrace))
+	drainDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, stdout)
+		drainDone <- err
+	}()
+	select {
+	case err := <-waitDone:
+		// The command exited, so its exit status is known.
+		return exitError(full, ctx, err, stderrText())
+	case <-drainDone:
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			// Output was still waiting: the reader stopped early.
+			kill()
+			return nil
+		}
+		// The reader reached the end of the output; the command is left
+		// to exit.
+		select {
+		case err := <-waitDone:
+			return exitError(full, ctx, err, stderrText())
+		case <-ctx.Done():
+			kill()
+			return exitError(full, ctx, ctx.Err(), stderrText())
+		}
+	case <-ctx.Done():
+		kill()
+		return exitError(full, ctx, ctx.Err(), stderrText())
 	}
-	return nil
 }
 
 // keepResult is the outcome of a command's stdout read.
@@ -185,10 +285,18 @@ type keepResult struct {
 	err error
 }
 
-// exitError describes a non-zero exit: the timeout when the deadline ended
-// the command, otherwise Git's exit status and what it printed on stderr.
+// exitError describes a command that didn't finish as asked: cancelled by
+// the caller, ended by the deadline, or exited non-zero, in which case what
+// it printed on stderr is included.
 func exitError(args []string, ctx context.Context, err error, stderr string) error {
+	if err == nil && ctx.Err() == nil {
+		// The command exited zero; a note on stderr is no error.
+		return nil
+	}
 	if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return fmt.Errorf("git %s: cancelled", commandName(args))
+		}
 		return fmt.Errorf("git %s: timed out after %s", commandName(args), Timeout)
 	}
 	if msg := strings.TrimSpace(stderr); msg != "" {
@@ -198,24 +306,32 @@ func exitError(args []string, ctx context.Context, err error, stderr string) err
 }
 
 // commandName names the command for error messages: the subcommand followed
-// by its first non-option argument.
+// by its first argument that isn't an option, or by the first argument after
+// --end-of-options or --, which is a revision or a path even when it starts
+// with a dash.
 func commandName(args []string) string {
 	var name []string
 	skip := false
+	literal := false
 	for _, a := range args {
 		if skip {
 			skip = false
 			continue
 		}
-		if a == "-C" || a == "-c" {
+		if a == "--end-of-options" || a == "--" {
+			literal = true
+			continue
+		}
+		if !literal && (a == "-C" || a == "-c") {
 			skip = true
 			continue
 		}
-		if !strings.HasPrefix(a, "-") {
+		if literal || !strings.HasPrefix(a, "-") {
 			name = append(name, a)
 			if len(name) == 2 {
 				return strings.Join(name, " ")
 			}
+			literal = false
 		}
 	}
 	return strings.Join(name, " ")

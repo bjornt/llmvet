@@ -208,7 +208,7 @@ func TestRun_OutputCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = r.Run(context.Background(), 1000, nil, "diff", "--cached", "--no-color")
-	if err != ErrTooLarge {
+	if !errors.Is(err, ErrTooLarge) {
 		t.Errorf("err = %v, want ErrTooLarge", err)
 	}
 	out, err := r.Run(context.Background(), 1<<20, nil, "diff", "--cached", "--no-color")
