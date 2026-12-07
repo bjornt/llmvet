@@ -362,15 +362,19 @@ Comment anchors and line translation (5) refer to these versions.
 | uncommitted | `HEAD` | working tree | `git diff HEAD` + untracked files |
 
 A path with unresolved conflict markers has status `unmerged` in every view
-that lists it. Git prints no patch for it: against the index it is a `U`
-entry followed by `* Unmerged path`, against the working tree a combined
-`::` entry carrying the "ours" and "theirs" stages. The staged view lists it
-without hunks. The unstaged view asks Git for one more diff, that of the
-working-tree file with its markers against the "ours" stage (one command
-per path, with a literal pathspec). The uncommitted view needs nothing
-extra: Git prints that diff itself, as a modification, because `HEAD`
-holds "ours". A combined diff (`diff --cc`), should one ever appear, is not
-shown; the status still says the path is unmerged.
+that lists it. Git prints no patch for it. Against the index or a commit it
+is a `U` entry followed by a `* Unmerged path` note. Against the working tree
+it is a combined `::` entry carrying the "ours" and "theirs" stages when both
+exist (a content or add/add conflict), with nothing after it, and a `U`
+entry with a note otherwise (a modify/delete or rename/rename conflict). One
+diff can hold both kinds, so the kind of entry decides what follows it. The
+staged view lists it without hunks. The unstaged view asks Git for one more
+diff, that of the working-tree file with its markers against the "ours"
+stage (one command per path, with a literal pathspec). The uncommitted view
+needs nothing extra: Git prints that diff itself, as a modification, because
+`HEAD` holds "ours". Git prints a combined diff (`diff --cc`) only when
+`-c` or `--cc` is passed, which the client never does, so no combined entry
+is followed by patch text.
 
 ```go
 type Version struct {
@@ -1004,7 +1008,10 @@ print nothing on stdout. Exit codes are as in 6.1.
   timeout, the caller's cancellation or an early return takes the whole
   group with it: a clean or smudge filter or an alias's child never
   outlives it. A reader that stops before the end of a command's output
-  ends the command at once rather than waiting for the timeout.
+  ends the command at once rather than waiting for the timeout, whether or
+  not Git has exited by then; the reader's result stands and Git's exit
+  status is not consulted. A command's pipes are closed once Stream is
+  done with them, whichever way the command ended.
 - External diff drivers and textconv never run. Clean/smudge filters come
   from Git config (trusted) and run as they do for `git diff`.
 
@@ -1022,10 +1029,15 @@ print nothing on stdout. Exit codes are as in 6.1.
   starts, which no hunk line can begin with. Entries and patches are paired
   by position; a count mismatch, or a patch that doesn't describe its entry,
   fails the view.
-- A path with unresolved conflict markers has no patch (2.4). Its `U` entry
-  is followed by `* Unmerged path <path>`, whose name is checked against
-  the entry; a combined `::` entry names the "ours" and "theirs" stages and
-  the working-tree mode. Either becomes a file with status `unmerged`.
+- A path with unresolved conflict markers has no patch (2.4). Against the
+  index or a commit its `U` entry is followed by `* Unmerged path <path>`,
+  matched in full against the entry's path: a name can hold a line shaped
+  like another note, so the next such line can't be taken as its end. A
+  combined `::` entry, against the working tree, names the "ours" and
+  "theirs" stages and the working-tree mode, and nothing follows it. The
+  kind of entry decides which is expected; a missing note, or a note for
+  another path, fails the view. Either becomes a file with status
+  `unmerged`.
 - `Parse` decodes C-quoted paths in `diff --git`, `---`/`+++` and
   `rename`/`copy` lines. Git quotes each name separately, prefix included
   (`"a/x\tb"`), and follows a plain name that contains spaces with a tab in
@@ -1542,6 +1554,12 @@ in a process group that is killed whole, and a reader that stops early
 ends its command (7.2); the commit cache hands out copies and computes a
 commit's stats once; history pages from below the base (2.2); an untracked
 `.gitattributes` warns and untracked binary files get an id (2.4, 2.5).
+After a second review: a `U` entry and a combined entry in one diff are
+told apart by their kind, so a merge with several kinds of conflict no
+longer fails the view, and a name holding a line shaped like a note keeps
+it (2.4, 7.3); a reader that stops early ends Git's whole process group
+whatever Git has done by then, and each command's pipes are closed once it
+ends (7.2).
 `go test -race` could not be run where this was implemented (no C
 compiler); the concurrency test runs without it.
 
