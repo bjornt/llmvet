@@ -100,13 +100,27 @@ func Open(ctx context.Context, dir string) (*Runner, error) {
 // wrapping *exec.ExitError when Git exits non-zero, and with a timeout error
 // when the command hasn't finished within Timeout.
 func (r *Runner) Run(ctx context.Context, max int, input []byte, args ...string) ([]byte, error) {
+	var out []byte
+	err := r.Stream(ctx, max, input, func(stdout io.Reader) (int, error) {
+		var err error
+		out, err = io.ReadAll(stdout)
+		return len(out), err
+	}, args...)
+	return out, err
+}
+
+// Stream runs a Git command like Run and hands its stdout to read instead of
+// buffering all of it. read returns how many bytes it kept: keeping more than
+// max fails with ErrTooLarge, while skipping over output costs nothing but
+// time. A read that returns an error ends the command.
+func (r *Runner) Stream(ctx context.Context, max int, input []byte, read func(io.Reader) (int, error), args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 
 	select {
 	case r.sem <- struct{}{}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 	defer func() { <-r.sem }()
 
@@ -117,14 +131,14 @@ func (r *Runner) Run(ctx context.Context, max int, input []byte, args ...string)
 	stderr := &limitWriter{limit: maxStderr}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return err
 	}
 
 	// Both pipes are drained here rather than by exec, so that closing a
@@ -138,38 +152,36 @@ func (r *Runner) Run(ctx context.Context, max int, input []byte, args ...string)
 		_ = cmd.Wait()
 	}
 
-	// The read runs in the background so the deadline can end it, and reads
-	// one byte more than the cap so memory stays bounded whatever Git
-	// produces.
-	read := make(chan readResult, 1)
+	// The read runs in the background so the deadline can end it.
+	readDone := make(chan keepResult, 1)
 	go func() {
-		out, err := io.ReadAll(io.LimitReader(stdout, int64(max)+1))
-		read <- readResult{out: out, err: err}
+		n, err := read(stdout)
+		readDone <- keepResult{n: n, err: err}
 	}()
-	var res readResult
+	var res keepResult
 	select {
-	case res = <-read:
+	case res = <-readDone:
 	case <-ctx.Done():
 		stop()
-		return nil, exitError(full, ctx, ctx.Err(), stderr.String())
+		return exitError(full, ctx, ctx.Err(), stderr.String())
 	}
-	if len(res.out) > max {
+	if res.n > max {
 		stop()
-		return nil, ErrTooLarge
+		return ErrTooLarge
 	}
 	if res.err != nil {
 		stop()
-		return nil, fmt.Errorf("git %s: %w", commandName(full), res.err)
+		return fmt.Errorf("git %s: %w", commandName(full), res.err)
 	}
 	if err := cmd.Wait(); err != nil {
-		return nil, exitError(full, ctx, err, stderr.String())
+		return exitError(full, ctx, err, stderr.String())
 	}
-	return res.out, nil
+	return nil
 }
 
-// readResult is the outcome of reading a command's capped stdout.
-type readResult struct {
-	out []byte
+// keepResult is the outcome of a command's stdout read.
+type keepResult struct {
+	n   int
 	err error
 }
 
