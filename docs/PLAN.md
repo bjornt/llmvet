@@ -270,7 +270,7 @@ type Uncommitted struct {
 
 type LayerStats struct {
 	Files, Added, Deleted int
-	Untracked             int // Unstaged only
+	Untracked             int // Unstaged only; counts paths, a directory holding a repository included
 }
 
 type Commit struct {
@@ -317,7 +317,9 @@ type Signature struct {
   seconds and tells the daemon when it changes (3.2).
 
 History outside the scope (UX.md §3.5) comes in pages, walking
-`git log --first-parent` from the stack's base, or from HEAD with no range:
+`git log --first-parent` from below the stack's base with a range (the
+merge-base of the resolved base and tip, so no page holds a commit of the
+stack), or from HEAD with no range:
 
 ```go
 History(ctx, before string, limit int) (commits []Commit, more bool, err error)
@@ -355,6 +357,17 @@ Comment anchors and line translation (5) refer to these versions.
 | staged | `HEAD` | index | `git diff --cached` |
 | unstaged | index | working tree | `git diff` + untracked files |
 | uncommitted | `HEAD` | working tree | `git diff HEAD` + untracked files |
+
+A path with unresolved conflict markers has status `unmerged` in every view
+that lists it. Git prints no patch for it: against the index it is a `U`
+entry followed by `* Unmerged path`, against the working tree a combined
+`::` entry carrying the "ours" and "theirs" stages. The staged view lists it
+without hunks. The unstaged view asks Git for one more diff, that of the
+working-tree file with its markers against the "ours" stage (one command
+per path, with a literal pathspec). The uncommitted view needs nothing
+extra: Git prints that diff itself, as a modification, because `HEAD`
+holds "ours". A combined diff (`diff --cc`), should one ever appear, is not
+shown; the status still says the path is unmerged.
 
 ```go
 type Version struct {
@@ -417,7 +430,8 @@ for expanding context. Every version is named by its Git object id:
   id Git would give the content (`blob <size>\0<content>`, hashed with the
   repository's object format, SHA-1 or SHA-256) without writing to the
   object store. For a symlink, the content is the link target, as Git
-  stores it. A converted file and an untracked file above 1 MiB get no id.
+  stores it. A converted file and an untracked file above 1 MiB get no id;
+  a binary file has the id of its content like any other.
 - `Blobs(ids)` returns content for ids the client can produce: from the
   object store (`git cat-file --batch`), or from the working-tree file whose
   content currently hashes to that id. Content above 1 MiB isn't sent; those
@@ -980,8 +994,14 @@ print nothing on stdout. Exit codes are as in 6.1.
 - Environment: `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`,
   `GIT_PAGER=cat`.
 - Every command has a 30-second timeout and an output cap; exceeding the cap
-  makes the file or view `too_large` instead of exhausting memory. At most
-  four Git commands run at once.
+  makes the file or view `too_large` instead of exhausting memory. The cap
+  is enforced while reading: at most one byte past it is read, and nothing
+  is returned above it. At most four Git commands run at once.
+- Git runs in a process group of its own, and a command ended by the
+  timeout, the caller's cancellation or an early return takes the whole
+  group with it: a clean or smudge filter or an alias's child never
+  outlives it. A reader that stops before the end of a command's output
+  ends the command at once rather than waiting for the timeout.
 - External diff drivers and textconv never run. Clean/smudge filters come
   from Git config (trusted) and run as they do for `git diff`.
 
@@ -999,6 +1019,10 @@ print nothing on stdout. Exit codes are as in 6.1.
   starts, which no hunk line can begin with. Entries and patches are paired
   by position; a count mismatch, or a patch that doesn't describe its entry,
   fails the view.
+- A path with unresolved conflict markers has no patch (2.4). Its `U` entry
+  is followed by `* Unmerged path <path>`, whose name is checked against
+  the entry; a combined `::` entry names the "ours" and "theirs" stages and
+  the working-tree mode. Either becomes a file with status `unmerged`.
 - `Parse` decodes C-quoted paths in `diff --git`, `---`/`+++` and
   `rename`/`copy` lines. Git quotes each name separately, prefix included
   (`"a/x\tb"`), and follows a plain name that contains spaces with a tab in
@@ -1109,6 +1133,9 @@ a fake `Source` and a fake client speaking the protocol.
 | Untracked symlink to a file outside the repo | `GitSource` | Same |
 | Untracked symlink to a directory | `GitSource` | Listed as a symlink, not descended |
 | FIFO in the working tree | `GitSource` | Not listed: Git offers no FIFO among untracked files. `Diff` returns promptly |
+| Unresolved merge conflict | `GitSource`, `diff.Parse` | Status `unmerged` in the staged view without hunks; the working-tree file with its markers against the "ours" stage in the unstaged view; the uncommitted view shows Git's own diff |
+| Submodule entry whose commit exists in the parent repository | `GitSource` | Kind `submodule`; `cat-file` is told it names a commit and skips it; `Blobs` leaves it out |
+| Clean or smudge filter that never finishes | `git.Runner` | The timeout ends Git and the filter's processes |
 | SSH-signed commit, unsigned commit, key missing from `allowedSignersFile` | `GitSource` | `good`, `none`, `untrusted`; skipped with a message when `ssh-keygen` is missing |
 | FIFO opened through the regular-file path | Unit test of the open helper | Rejected without blocking |
 | `.gitattributes` marking a text file `binary` | `GitSource` | Text diff shown, `gitattributes_changed` warning |
@@ -1505,6 +1532,15 @@ the architecture changes.
 working-tree content in raw entries, so `GitSource` computes it (2.5);
 Git offers no FIFO among untracked files, so a FIFO never reaches a diff
 (7.5); an unknown signing key is reported by Git as `untrusted` (7.9).
+After a review of phase 1: the host check accepts any IP literal or
+`localhost` on any port (0); unmerged paths are represented rather than
+failing the view (2.4, 7.3); output is capped while it is read, Git runs
+in a process group that is killed whole, and a reader that stops early
+ends its command (7.2); the commit cache hands out copies and computes a
+commit's stats once; history pages from below the base (2.2); an untracked
+`.gitattributes` warns and untracked binary files get an id (2.4, 2.5).
+`go test -race` could not be run where this was implemented (no C
+compiler); the concurrency test runs without it.
 
 ### 9.4 Phase 2: service and client (release 0.5.0)
 
