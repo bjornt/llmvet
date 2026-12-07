@@ -152,6 +152,38 @@ func (r *Repo) Conflict(path, base, ours, theirs string) {
 	}
 }
 
+// Conflicts leaves four kinds of conflict unresolved from one merge, so that
+// a diff against the index or a commit lists each as a plain U entry with a
+// note, and one against the working tree lists some as combined entries
+// and the rest the same way: content in mm.txt, modify/delete in del.txt,
+// rename/rename in rn.txt (renamed to rn-ours.txt and rn-theirs.txt) and
+// add/add in aa.txt. The current branch holds "ours".
+func (r *Repo) Conflicts() {
+	r.t.Helper()
+	base := strings.TrimSpace(r.Git("symbolic-ref", "--quiet", "--short", "HEAD"))
+	r.Write("mm.txt", "mm\n")
+	r.Write("del.txt", "del\n")
+	r.Write("rn.txt", "one\ntwo\nthree\nfour\n")
+	r.Commit("base", "mm.txt", "del.txt", "rn.txt")
+	r.Git("checkout", "-q", "-b", "theirs-branch")
+	r.Write("mm.txt", "mm\ntheirs\n")
+	r.Git("rm", "-q", "del.txt")
+	r.Git("mv", "rn.txt", "rn-theirs.txt")
+	r.Write("rn-theirs.txt", "one\ntwo\nthree\nfour\ntheirs\n")
+	r.Write("aa.txt", "theirs\n")
+	r.Commit("theirs", "mm.txt", "rn-theirs.txt", "aa.txt")
+	r.Git("checkout", "-q", base)
+	r.Write("mm.txt", "mm\nours\n")
+	r.Write("del.txt", "del\nours\n")
+	r.Git("mv", "rn.txt", "rn-ours.txt")
+	r.Write("rn-ours.txt", "one\ntwo\nthree\nfour\nours\n")
+	r.Write("aa.txt", "ours\n")
+	r.Commit("ours", "mm.txt", "del.txt", "rn-ours.txt", "aa.txt")
+	if _, err := r.GitErr("merge", "theirs-branch"); err == nil {
+		r.t.Fatal("the merge succeeded; the test needs conflicts")
+	}
+}
+
 // Join resolves path under the top level.
 func (r *Repo) Join(path string) string { return filepath.Join(r.Dir, filepath.FromSlash(path)) }
 

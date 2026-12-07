@@ -306,20 +306,19 @@ func Parse(out []byte) ([]File, error) {
 	}
 	start := 0
 	for i := range raw {
-		if raw[i].Unmerged && !bytes.HasPrefix(patch[start:], unmergedNote) {
-			// Against the working tree, Git prints an unmerged path's
-			// entry alone: no note, no patch. What follows belongs to
-			// the next entry.
+		if raw[i].Unmerged && len(raw[i].Stages) > 0 {
+			// A combined entry, against the working tree: Git prints
+			// an unmerged path's entry alone, with neither a note nor
+			// a patch. What follows belongs to the next entry.
 			files = append(files, unmergedFile(&raw[i]))
 			continue
 		}
-		end := nextPatch(patch[start:]) + start
-		f, err := parseBlock(&raw[i], patch[start:end])
+		f, n, err := parseBlock(&raw[i], patch[start:])
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", raw[i].Path, err)
 		}
 		files = append(files, f)
-		start = end
+		start += n
 	}
 	if start != len(patch) {
 		return nil, fmt.Errorf("patch text follows the patches of %d raw entries", len(raw))
@@ -327,24 +326,49 @@ func Parse(out []byte) ([]File, error) {
 	return files, nil
 }
 
-// parseBlock turns one raw entry and the text that follows it, up to the
-// next patch or note, into a file.
-func parseBlock(e *RawEntry, block []byte) (File, error) {
-	if bytes.HasPrefix(block, unmergedNote) {
-		if !e.Unmerged {
-			return File{}, errors.New("an unmerged note for a path that isn't unmerged")
+// parseBlock turns one raw entry and the text that follows it into a file,
+// and returns how much of the text is the entry's: for a plain unmerged
+// entry its one note, otherwise its patch, up to the next patch or note.
+func parseBlock(e *RawEntry, text []byte) (File, int, error) {
+	if e.Unmerged {
+		// Against the index or a commit, Git prints a plain unmerged
+		// entry followed by `* Unmerged path <path>`.
+		n, err := unmergedNoteEnd(e, text)
+		if err != nil {
+			return File{}, 0, err
 		}
-		name := bytes.TrimSuffix(block[len(unmergedNote):], []byte("\n"))
-		if err := headerName(string(name), e.Path); err != nil {
-			return File{}, fmt.Errorf("unmerged note %q: %w", name, err)
-		}
-		return unmergedFile(e), nil
+		return unmergedFile(e), n, nil
 	}
-	lines := splitLines(block)
+	n := nextPatch(text)
+	lines := splitLines(text[:n])
 	if len(lines) == 0 || !strings.HasPrefix(lines[0], "diff --git ") {
-		return File{}, errors.New("no patch for raw entry")
+		return File{}, 0, errors.New("no patch for raw entry")
 	}
-	return parseFile(e, lines)
+	f, err := parseFile(e, lines)
+	return f, n, err
+}
+
+// unmergedNoteEnd verifies that text starts with the unmerged entry's note
+// and returns its length. The note is the path as the plain bytes or
+// C-quoted, then a newline. It is matched as a whole: a name holding a line
+// shaped like another note or a patch header is still only part of the
+// name, so searching for the next such line would split the note.
+func unmergedNoteEnd(e *RawEntry, text []byte) (int, error) {
+	// A plain name can hold newlines, so the note is matched up to its
+	// own newline. A quoted name has none, so its note is one line.
+	note := append(append([]byte(unmergedNote), e.Path...), '\n')
+	if bytes.HasPrefix(text, note) {
+		return len(note), nil
+	}
+	if !bytes.HasPrefix(text, unmergedNote) {
+		return 0, errors.New("no unmerged note for a plain unmerged entry")
+	}
+	line, _, _ := bytes.Cut(text, []byte("\n"))
+	name := bytes.TrimSuffix(line, unmergedNote)
+	if err := headerName(string(name), e.Path); err != nil {
+		return 0, fmt.Errorf("unmerged note %q: %w", name, err)
+	}
+	return len(line) + 1, nil
 }
 
 // unmergedFile describes an unmerged path: its status says its content is

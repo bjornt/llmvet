@@ -916,7 +916,7 @@ func TestSignatures_SSH(t *testing.T) {
 // Under go test -race it also checks the cache is used under one lock.
 func TestSource_ConcurrentUse(t *testing.T) {
 	r := gittest.New(t)
-	_, _, _, _ = buildHistory(r)
+	_, _, _, _ := buildHistory(r)
 	r.Write("a.txt", "a\nstaged\n")
 	r.Add("a.txt")
 	r.Write("m.txt", "m\nunstaged\n")
@@ -1221,5 +1221,62 @@ func TestDiff_UnmergedFollowedByAnotherChange(t *testing.T) {
 	}
 	if f := fileByName(t, vd.Files, "tracked.txt"); f.Status != diff.StatusModified || len(f.Hunks) != 1 || f.Hunks[0].Lines[1].Content != "two" {
 		t.Errorf("tracked.txt = %+v, want its own patch", f)
+	}
+}
+
+// TestDiff_MixedConflicts: content, modify/delete, rename/rename and add/add
+// conflicts from one merge appear together, as plain U entries with notes
+// or as combined entries. Each view lists every unmerged path: the staged
+// view without hunks; the unstaged view with the working-tree file and its
+// markers against the "ours" stage where Git can diff it. The uncommitted
+// view shows Git's own patches, as HEAD holds "ours".
+func TestDiff_MixedConflicts(t *testing.T) {
+	r := gittest.New(t)
+	r.Conflicts()
+	s := openSource(t, r, Scope{})
+	unmerged := []string{"aa.txt", "del.txt", "mm.txt", "rn-ours.txt", "rn-theirs.txt", "rn.txt"}
+	vd, err := s.Diff(context.Background(), View{Kind: ViewStaged}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatalf("staged: %v", err)
+	}
+	if len(vd.Files) != len(unmerged) {
+		t.Fatalf("staged: got %d files, want the %d unmerged paths", len(vd.Files), len(unmerged))
+	}
+	for _, path := range unmerged {
+		if f := fileByName(t, vd.Files, path); f.Status != diff.StatusUnmerged || f.Hunks != nil {
+			t.Errorf("staged: %s = %+v, want unmerged without hunks", path, f)
+		}
+	}
+
+	vd, err = s.Diff(context.Background(), View{Kind: ViewUnstaged}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatalf("unstaged: %v", err)
+	}
+	if len(vd.Files) != len(unmerged) {
+		t.Fatalf("unstaged: got %d files, want the %d unmerged paths", len(vd.Files), len(unmerged))
+	}
+	for _, path := range unmerged {
+		if f := fileByName(t, vd.Files, path); f.Status != diff.StatusUnmerged {
+			t.Errorf("unstaged: %s = %+v, want unmerged", path, f)
+		}
+	}
+	for _, path := range []string{"mm.txt", "aa.txt"} {
+		working, err := os.ReadFile(r.Join(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := fileByName(t, vd.Files, path); len(f.Hunks) != 1 || f.Hunks[0].Lines[len(f.Hunks[0].Lines)-1].Content != ">>>>>>> theirs-branch" || f.NewID != blobID(working, 40) {
+			t.Errorf("unstaged: %s = %+v, want the marked working-tree file against ours, with its id", path, f)
+		}
+	}
+
+	vd, err = s.Diff(context.Background(), View{Kind: ViewUncommitted}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatalf("uncommitted: %v", err)
+	}
+	for _, path := range []string{"mm.txt", "aa.txt"} {
+		if f := fileByName(t, vd.Files, path); f.Status != diff.StatusModified || len(f.Hunks) != 1 || f.Hunks[0].Lines[len(f.Hunks[0].Lines)-1].Content != ">>>>>>> theirs-branch" {
+			t.Errorf("uncommitted: %s = %+v, want the marked file as a modification", path, f)
+		}
 	}
 }

@@ -697,3 +697,70 @@ func TestParse_SubmoduleModeOnlyAndEmptyFiles(t *testing.T) {
 		t.Errorf("content to empty = %+v", f.Hunks)
 	}
 }
+
+// TestParse_MixedConflicts: one merge leaves content, modify/delete,
+// rename/rename and add/add conflicts. Against the index Git prints a plain
+// U entry and a note for each; against the working tree a combined entry
+// with neither for the content and add/add conflicts, and a plain entry
+// with a note for the others. The two kinds appear together, and only the
+// plain entry takes a note. Against a commit the paths are ordinary
+// changes, as HEAD holds "ours".
+func TestParse_MixedConflicts(t *testing.T) {
+	r := gittest.New(t)
+	r.Conflicts()
+	unmerged := []string{"aa.txt", "del.txt", "mm.txt", "rn-ours.txt", "rn-theirs.txt", "rn.txt"}
+	for name, options := range map[string][]string{"staged": staged, "unstaged": nil} {
+		files, err := Parse(diffOutput(t, r, options, nil))
+		if err != nil {
+			t.Fatalf("%s: Parse: %v", name, err)
+		}
+		if len(files) != len(unmerged) {
+			t.Fatalf("%s: got %d files, want the %d unmerged paths", name, len(files), len(unmerged))
+		}
+		for _, path := range unmerged {
+			if f := fileByPath(t, files, path); f.Status != StatusUnmerged || f.Hunks != nil {
+				t.Errorf("%s: %s = %+v, want unmerged without hunks", name, path, f)
+			}
+		}
+	}
+	files, err := Parse(diffOutput(t, r, nil, []string{"HEAD"}))
+	if err != nil {
+		t.Fatalf("uncommitted: Parse: %v", err)
+	}
+	if len(files) != 4 {
+		t.Fatalf("uncommitted: got %d files, want mm.txt, aa.txt, rn-ours.txt and rn-theirs.txt", len(files))
+	}
+	// del.txt equals HEAD, which its stage-2 entry holds, so it isn't
+	// listed; the files Git lists carry the conflict markers.
+	for _, path := range []string{"mm.txt", "aa.txt", "rn-ours.txt"} {
+		if f := fileByPath(t, files, path); f.Status != StatusModified || len(f.Hunks) != 1 {
+			t.Errorf("uncommitted: %s = %+v, want the marked file as a modification", path, f)
+		}
+	}
+	for _, path := range []string{"mm.txt", "aa.txt"} {
+		if lines := fileByPath(t, files, path).Hunks[0].Lines; lines[len(lines)-1].Content != ">>>>>>> theirs-branch" {
+			t.Errorf("uncommitted: %s = %+v, want the file's markers", path, lines)
+		}
+	}
+	if f := fileByPath(t, files, "rn-theirs.txt"); f.Status != StatusAdded || len(f.Hunks) != 1 {
+		t.Errorf("uncommitted: rn-theirs.txt = %+v, want an added file", f)
+	}
+}
+
+// TestParse_UnmergedNoteHostileName: an unmerged path whose name holds a
+// line shaped like another note or a patch header takes its whole note.
+// The line is part of the name, not the start of what follows.
+func TestParse_UnmergedNoteHostileName(t *testing.T) {
+	for _, name := range []string{"a\n* Unmerged path b", "u\ndiff --git a/x b/x"} {
+		r := gittest.New(t)
+		r.Conflict(name, "base\n", "ours\n", "theirs\n")
+		files, err := Parse(diffOutput(t, r, staged, nil))
+		if err != nil {
+			t.Errorf("%q: Parse: %v", name, err)
+			continue
+		}
+		if len(files) != 1 || files[0].Status != StatusUnmerged || files[0].Hunks != nil || files[0].Path != name {
+			t.Errorf("%q: files = %+v, want the one unmerged path", name, files)
+		}
+	}
+}
