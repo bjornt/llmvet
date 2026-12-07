@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -162,6 +163,95 @@ func TestStream_ReaderStoppingEarlyEndsCommand(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed >= Timeout/2 {
 		t.Errorf("Stream took %s after its reader stopped; want it to end the command at once", elapsed)
+	}
+}
+
+// TestStream_ReaderStoppingEarlyKillsChildProcesses: a reader that returns
+// before the output ends ends the command whole, even when Git itself has
+// already exited by then: a child that an alias left in the background
+// doesn't survive. The reader's result stands; Git's exit status is not
+// consulted.
+func TestStream_ReaderStoppingEarlyKillsChildProcesses(t *testing.T) {
+	isolate(t)
+	root := t.TempDir()
+	git(t, root, "init", "-q")
+	// A sleep no other process on the machine is likely to run. The alias
+	// exits with a failure status once it has printed its output.
+	spawner := filepath.Join(t.TempDir(), "spawner")
+	mustWrite(t, spawner, "#!/bin/sh\nsleep 987655 &\necho hello\nexit 3\n")
+	if err := os.Chmod(spawner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { killLeftovers("sleep\x00987655") })
+	git(t, root, "config", "alias.spawn", "!"+spawner)
+	r, err := Open(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(rd io.Reader) (int, error) {
+		_, err := io.ReadFull(rd, make([]byte, 2))
+		return 0, err
+	}
+	for range 5 {
+		if err := r.Stream(context.Background(), 1<<20, nil, read, "spawn"); err != nil {
+			t.Errorf("Stream = %v, want the reader's own result (nil), not the alias's exit status", err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			if pids := processesMentioning("sleep\x00987655"); len(pids) == 0 {
+				break
+			} else if time.Now().After(deadline) {
+				t.Errorf("the alias's child %v survived a reader that stopped early", pids)
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// openFDs counts the process's open file descriptors.
+func openFDs(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(entries)
+}
+
+// TestStream_ReleasesPipes: a command's pipes are closed when Stream is done
+// with them, whichever way it ended. Hundreds of commands leave the process
+// with no more file descriptors than it had. The garbage collector is paused
+// so that it can't close a leaked pipe and hide the leak.
+func TestStream_ReleasesPipes(t *testing.T) {
+	r := bigStagedDiff(t)
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	ctx := context.Background()
+	before := openFDs(t)
+	for range 100 {
+		for _, tc := range []struct {
+			args []string
+			fail bool
+		}{
+			{[]string{"rev-parse", "--show-toplevel"}, false},
+			{[]string{"rev-parse", "--verify", "--quiet", "--end-of-options", "no-such-revision"}, true},
+			{[]string{"diff", "--cached", "--no-color"}, true}, // too large
+		} {
+			_, err := r.Run(ctx, 1000, nil, tc.args...)
+			if (err != nil) != tc.fail {
+				t.Errorf("Run(%v) = %v; want failure %v", tc.args, err, tc.fail)
+			}
+		}
+		// A reader that stops early ends its command too.
+		if err := r.Stream(ctx, 1<<20, nil, func(rd io.Reader) (int, error) {
+			_, err := io.CopyN(io.Discard, rd, 16)
+			return 0, err
+		}, "diff", "--cached", "--no-color"); err != nil {
+			t.Errorf("Stream = %v", err)
+		}
+	}
+	if after := openFDs(t); after > before {
+		t.Errorf("%d open file descriptors after 400 commands, %d before", after, before)
 	}
 }
 

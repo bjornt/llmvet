@@ -190,11 +190,21 @@ func (r *Runner) Stream(ctx context.Context, max int, input []byte, read func(io
 	// process that holds a write end is gone.
 	_ = stdoutW.Close()
 	_ = stderrW.Close()
-
-	// The command is reaped exactly once, through waitDone; every way out
-	// of Stream takes a value from it.
-	waitDone := make(chan error, 1)
-	go func() { waitDone <- cmd.Wait() }()
+	// The read ends are closed when Stream returns, whichever way the
+	// command ended: every reader of them has stopped by then, and closing
+	// them earlier, as soon as Git exits, would drop output still in the pipe.
+	defer func() {
+		_ = stdout.Close()
+		_ = stderrPipe.Close()
+	}()
+	// The command is reaped exactly once, through waitDone, which closes
+	// once it has been; every way out of Stream waits on it.
+	waitDone := make(chan struct{})
+	var waitErr error // written before waitDone closes, read after it
+	go func() {
+		waitErr = cmd.Wait()
+		close(waitDone)
+	}()
 
 	// stderr is drained as it arrives, so a command that talks a lot never
 	// blocks on it. stderrDone closes once the drain has stopped; stderrText
@@ -246,33 +256,45 @@ func (r *Runner) Stream(ctx context.Context, max int, input []byte, read func(io
 	}
 
 	// The reader returned. Whatever it left unread is drained with a short
-	// deadline: reaching the end of the output means it consumed everything;
-	// still waiting for more means it chose to stop, and the command is ended.
+	// deadline: the drain ending with the deadline still pending means the
+	// reader stopped early and the whole group is killed, whatever Git has
+	// done meanwhile; the reader's result stands. The drain reaching the end
+	// of the output means the reader consumed everything, and the command
+	// gets to exit.
 	_ = stdout.SetReadDeadline(time.Now().Add(drainGrace))
 	drainDone := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(io.Discard, stdout)
 		drainDone <- err
 	}()
-	select {
-	case err := <-waitDone:
-		// The command exited, so its exit status is known.
-		return exitError(full, ctx, err, stderrText())
-	case <-drainDone:
+	stoppedEarly := func(err error) bool {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			// Output was still waiting: the reader stopped early.
 			kill()
+			return true
+		}
+		return false
+	}
+	select {
+	case err := <-drainDone:
+		if stoppedEarly(err) {
 			return nil
 		}
-		// The reader reached the end of the output; the command is left
-		// to exit.
-		select {
-		case err := <-waitDone:
-			return exitError(full, ctx, err, stderrText())
-		case <-ctx.Done():
-			kill()
-			return exitError(full, ctx, ctx.Err(), stderrText())
+	case <-waitDone:
+		// Git exited first. The drain still ends within the deadline, and
+		// it alone says whether the reader had reached the end of the
+		// output.
+		if stoppedEarly(<-drainDone) {
+			return nil
 		}
+		return exitError(full, ctx, waitErr, stderrText())
+	case <-ctx.Done():
+		kill()
+		return exitError(full, ctx, ctx.Err(), stderrText())
+	}
+	// The reader reached the end of the output; the command is left to exit.
+	select {
+	case <-waitDone:
+		return exitError(full, ctx, waitErr, stderrText())
 	case <-ctx.Done():
 		kill()
 		return exitError(full, ctx, ctx.Err(), stderrText())
