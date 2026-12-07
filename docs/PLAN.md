@@ -35,6 +35,9 @@ Two problems in the one-shot API that this plan removes:
   every other hostname is refused, because DNS rebinding needs one. An
   `Origin` header, when a browser sends one, must be the page's own. The UI
   API's authentication (4.1) replaces these checks.
+  A page opened through one of those addresses over plain http is not a
+  secure context, so the frontend gives its comments ids without
+  `crypto.randomUUID`, which only secure contexts offer.
 - **Reload loses the review.** Comments live only in React state.
 
 ## 1. Architecture

@@ -3,6 +3,7 @@ import { useDiff } from '../hooks/useDiff';
 import { useQueryParam } from '../hooks/useQueryParams';
 import { addDelCounts } from '../transform';
 import { submitReview, approveReview } from '../api';
+import { localId } from '../localId';
 import type { ReviewComment, ReviewState, ComposerState } from '../types';
 import DiffHeader from './DiffHeader';
 import FileList from './FileList';
@@ -74,7 +75,7 @@ export default function DiffViewer() {
 
   const handleSaveComment = useCallback((file: string, changeKey: string, line: number, side: 'old' | 'new', body: string) => {
     const newComment: ReviewComment = {
-      localId: crypto.randomUUID(),
+      localId: localId(),
       file,
       changeKey,
       line,
