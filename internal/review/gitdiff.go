@@ -151,6 +151,8 @@ func (s *GitSource) Diff(ctx context.Context, v View, opts DiffOptions) (*ViewDi
 	}
 	switch {
 	case !worktree:
+	case paths && untrackedCount == 1:
+		vd.Description = fmt.Sprintf("%s changes, including 1 untracked path", vd.Label)
 	case paths:
 		vd.Description = fmt.Sprintf("%s changes, including %d untracked paths", vd.Label, untrackedCount)
 	case untrackedCount == 1:

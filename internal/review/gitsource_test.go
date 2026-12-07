@@ -1098,6 +1098,24 @@ func TestDiff_UntrackedBinaryAndNestedPaths(t *testing.T) {
 	}
 }
 
+// TestDiff_OneNestedPath: one untracked path is named in the singular.
+func TestDiff_OneNestedPath(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("a.txt", "a\n")
+	r.Commit("init", "a.txt")
+	if err := exec.Command("git", "init", "-q", r.Join("nested")).Run(); err != nil {
+		t.Fatal(err)
+	}
+	s := openSource(t, r, Scope{})
+	vd, err := s.Diff(context.Background(), View{Kind: ViewUnstaged}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(vd.Description, "including 1 untracked path") {
+		t.Errorf("description = %q, want one untracked path in the singular", vd.Description)
+	}
+}
+
 // TestDiff_LossySymlinkTarget: a symlink target that isn't valid UTF-8 is
 // marked lossy, tracked or untracked.
 func TestDiff_LossySymlinkTarget(t *testing.T) {
