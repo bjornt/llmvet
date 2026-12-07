@@ -370,11 +370,13 @@ entry with a note otherwise (a modify/delete or rename/rename conflict). One
 diff can hold both kinds, so the kind of entry decides what follows it. The
 staged view lists it without hunks. The unstaged view asks Git for one more
 diff, that of the working-tree file with its markers against the "ours"
-stage (one command per path, with a literal pathspec). The uncommitted view
-needs nothing extra: Git prints that diff itself, as a modification, because
-`HEAD` holds "ours". Git prints a combined diff (`diff --cc`) only when
-`-c` or `--cc` is passed, which the client never does, so no combined entry
-is followed by patch text.
+stage (one command per path, with a literal pathspec). When Git can't
+produce that diff, the path stays unmerged without hunks and the view
+carries `unmerged_diff_unavailable`. The uncommitted view needs nothing
+extra: Git prints that diff itself, as a modification, because `HEAD` holds
+"ours". Git prints a combined diff (`diff --cc`) only when `-c` or `--cc` is
+passed, which the client never does, so no combined entry is followed by
+patch text.
 
 ```go
 type Version struct {
@@ -419,10 +421,10 @@ type ViewDiff struct {
 | `converted` | The working-tree side's content is converted for the diff (7.4); it has no blob id |
 | `lossy` | Content isn't valid UTF-8; invalid bytes were replaced by U+FFFD (7.3) |
 
-`ViewDiff` also carries `Warnings []string` (`gitattributes_changed`, 7.4)
-and `TooLarge bool`: the view's diff exceeded the client's output cap, so
-it has no files and the UI shows it as too large. `Stack` carries
-`Warnings` too.
+`ViewDiff` also carries `Warnings []string` (`gitattributes_changed`, 7.4;
+`unmerged_diff_unavailable`, 2.3) and `TooLarge bool`: the view's diff
+exceeded the client's output cap, so it has no files and the UI shows it as
+too large. `Stack` carries `Warnings` too.
 
 `DiffOptions` has `Context` (lines around each change, 0 to 50, 3 by
 default) and `Whitespace` (`""`, or `"ignore"` for `git diff -w`).

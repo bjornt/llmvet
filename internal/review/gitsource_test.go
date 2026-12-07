@@ -738,7 +738,7 @@ func TestDiff_UnmergedPaths(t *testing.T) {
 // names the path with a literal pathspec, so glob characters in it are not
 // patterns.
 func TestDiff_UnmergedHostileName(t *testing.T) {
-	for _, name := range []string{"we*ird", "new\nline", "-dash", "a[br]acket"} {
+	for _, name := range []string{"we*ird", "new\nline", "-dash", "a[br]acket", "a\n* Unmerged path b", "u\ndiff --git a/x b/x"} {
 		t.Run(name, func(t *testing.T) {
 			r := gittest.New(t)
 			r.Conflict(name, "base\n", "ours\n", "theirs\n")
@@ -1198,6 +1198,39 @@ func TestDiff_TooLarge(t *testing.T) {
 		if !vd.TooLarge || len(vd.Files) != 0 || vd.ETag != `"large:`+v.String()+`"` {
 			t.Errorf("%s = too large %v, %d files, etag %q", v, vd.TooLarge, len(vd.Files), vd.ETag)
 		}
+	}
+}
+
+// TestDiff_UnmergedDiffUnavailable: when Git can't produce the diff of an
+// unmerged path's working-tree file (here it is larger than the output cap),
+// the path stays unmerged without hunks and the view says so, rather than
+// showing it as an empty change with no sign that something was dropped.
+func TestDiff_UnmergedDiffUnavailable(t *testing.T) {
+	r := gittest.New(t)
+	r.Conflict("f.txt", "base\n", "ours\n", "theirs\n")
+	// The diff asked of Git for the unmerged path compares "ours" with the
+	// working-tree file; rewritten large, it exceeds the cap.
+	r.Write("f.txt", strings.Repeat("rewritten\n", 5000))
+	s := openSource(t, r, Scope{})
+	s.outputCap = 1000
+	ctx := context.Background()
+	vd, err := s.Diff(ctx, View{Kind: ViewUnstaged}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatalf("unstaged: %v", err)
+	}
+	if f := fileByName(t, vd.Files, "f.txt"); f.Status != diff.StatusUnmerged || f.Hunks != nil {
+		t.Errorf("f.txt = %+v, want unmerged without hunks", f)
+	}
+	if len(vd.Warnings) != 1 || vd.Warnings[0] != WarningUnmergedDiff {
+		t.Errorf("warnings = %v, want %s", vd.Warnings, WarningUnmergedDiff)
+	}
+	// The staged view asks Git for nothing extra.
+	vd, err = s.Diff(ctx, View{Kind: ViewStaged}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatalf("staged: %v", err)
+	}
+	if len(vd.Warnings) != 0 {
+		t.Errorf("staged warnings = %v, want none", vd.Warnings)
 	}
 }
 

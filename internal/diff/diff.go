@@ -616,15 +616,15 @@ func checkName(line, want string) error {
 }
 
 // headerName verifies that a header line names want, as the plain bytes or
-// C-quoted. Git follows a plain name that contains spaces with a tab in ---
-// and +++ lines, so a trailing tab is accepted.
+// C-quoted. Git follows a name that contains spaces with a tab in --- and
+// +++ lines, quoted or not, so a trailing tab is accepted.
 func headerName(s, want string) error {
 	if s == "" {
 		return errors.New("names no path")
 	}
 	if s[0] == '"' {
 		value, rest, err := quotedToken(s)
-		if err != nil || rest != "" {
+		if err != nil || (rest != "" && rest != "\t") {
 			return errors.New("is a malformed quoted name")
 		}
 		if value != want {

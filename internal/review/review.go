@@ -35,6 +35,11 @@ const (
 // reviewer expects.
 const WarningGitAttributes = "gitattributes_changed"
 
+// WarningUnmergedDiff marks an unstaged or uncommitted view in which the
+// diff of at least one unmerged path's working-tree file couldn't be
+// produced; the path is listed unmerged, without hunks.
+const WarningUnmergedDiff = "unmerged_diff_unavailable"
+
 // DefaultContext and MaxContext bound the diff options.
 const (
 	DefaultContext = 3
