@@ -99,7 +99,7 @@ type LayerStats struct {
 	Files     int
 	Added     int
 	Deleted   int
-	Untracked int // unstaged only
+	Untracked int // unstaged only; counts paths, a directory holding a repository included
 }
 
 // Commit describes one commit of the stack.
@@ -242,7 +242,8 @@ type Source interface {
 	// Stack resolves the scope now.
 	Stack(ctx context.Context) (*Stack, error)
 	// History returns up to limit commits of the first-parent chain older
-	// than before (a commit id), or than the tip when before is empty; more
+	// than before (a commit id). With before empty, the first page starts
+	// below the scope's base, so it holds no commit of the stack. more
 	// reports whether older commits remain.
 	History(ctx context.Context, before string, limit int) (commits []Commit, more bool, err error)
 	// Diff returns one view's diff.

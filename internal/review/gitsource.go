@@ -36,9 +36,10 @@ type GitSource struct {
 	work  worktreeReader
 
 	mu sync.Mutex
-	// commits caches metadata and stats by id; sigs caches signature checks;
-	// checking holds ids whose check is running.
-	commits  map[string]*Commit
+	// commits caches each commit's metadata, stats and changed paths by id,
+	// under mu; sigs caches signature checks; checking holds ids whose check
+	// is running.
+	commits  map[string]*commitEntry
 	sigs     map[string]Signature
 	checking map[string]bool
 	// worktreeIDs maps each working-tree path of the most recent diff to the
@@ -46,6 +47,9 @@ type GitSource struct {
 	// file: no request carries a path.
 	worktreeIDs map[string]string
 	emptyTree   string
+	// statsComputed counts the commits whose stats were read from Git, as
+	// opposed to the cache.
+	statsComputed int
 }
 
 // OpenGitSource opens the repository around the working directory.
@@ -67,12 +71,22 @@ func OpenGitSourceAt(ctx context.Context, dir string, scope Scope) (*GitSource, 
 		g:           g,
 		scope:       scope,
 		root:        root,
-		commits:     map[string]*Commit{},
+		commits:     map[string]*commitEntry{},
 		sigs:        map[string]Signature{},
 		checking:    map[string]bool{},
 		worktreeIDs: map[string]string{},
 	}
 	s.work = worktreeReader{root: root, hashLen: g.HashLen}
+	// The empty tree's id depends only on the hash length, but it is asked
+	// for on some paths through Diff; resolving it here keeps it immutable.
+	out, err := g.Run(ctx, 64<<10, nil, "hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		return nil, fmt.Errorf("git hash-object: %w", err)
+	}
+	s.emptyTree = strings.TrimSpace(string(out))
+	if !g.ValidID(s.emptyTree) {
+		return nil, fmt.Errorf("empty tree id %q", s.emptyTree)
+	}
 	return s, nil
 }
 
@@ -96,7 +110,7 @@ func exitCode(err error) int {
 func (s *GitSource) headCommit(ctx context.Context) (string, error) {
 	out, err := s.run(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD^{commit}")
 	if err != nil {
-		if exitCode(err) != 0 {
+		if exitCode(err) == 1 {
 			// Before the first commit, HEAD names no commit.
 			return "", nil
 		}
@@ -196,43 +210,76 @@ func parseCommit(f []string) (Commit, error) {
 	return c, nil
 }
 
+// commitEntry is a cached commit: its metadata, its stats against its first
+// parent, and the paths it changes. The cache holds one per commit id.
+type commitEntry struct {
+	commit Commit
+	paths  []string
+}
+
 // commit returns a commit's metadata and stats from the cache, or Git.
 func (s *GitSource) commit(ctx context.Context, sha string) (*Commit, error) {
-	s.mu.Lock()
-	cached, ok := s.commits[sha]
-	s.mu.Unlock()
-	if ok {
-		c := *cached
-		c.Signature = s.signature(ctx, sha)
-		return &c, nil
-	}
-	commits, err := s.logCommits(ctx, []string{"--max-count=1"}, sha)
+	c, _, err := s.commitInfo(ctx, sha)
 	if err != nil {
 		return nil, err
 	}
-	if len(commits) != 1 || commits[0].SHA != sha {
-		return nil, fmt.Errorf("commit %s not found", sha)
-	}
-	c := commits[0]
-	if _, err := s.setStats(ctx, &c); err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	s.commits[sha] = &c
-	s.mu.Unlock()
-	c.Signature = s.signature(ctx, sha)
 	return &c, nil
+}
+
+// commitInfo returns a copy of a commit's metadata, stats and changed paths:
+// from the cache once computed, from Git the first time. The copy is the
+// caller's to change, and its Signature is the cached check, or pending.
+func (s *GitSource) commitInfo(ctx context.Context, sha string) (Commit, []string, error) {
+	s.mu.Lock()
+	e, cached := s.commits[sha]
+	s.mu.Unlock()
+	if !cached {
+		commits, err := s.logCommits(ctx, []string{"--max-count=1"}, sha)
+		if err != nil {
+			return Commit{}, nil, err
+		}
+		if len(commits) != 1 || commits[0].SHA != sha {
+			return Commit{}, nil, fmt.Errorf("commit %s not found", sha)
+		}
+		c := commits[0]
+		paths, err := s.setStats(ctx, &c)
+		if err != nil {
+			return Commit{}, nil, err
+		}
+		e = &commitEntry{commit: c, paths: paths}
+		// Another caller may have cached the commit meanwhile; its entry
+		// is as good as this one.
+		s.mu.Lock()
+		if stored, ok := s.commits[sha]; ok {
+			e = stored
+		} else {
+			s.commits[sha] = e
+			s.statsComputed++
+		}
+		s.mu.Unlock()
+	}
+	// Copied under the lock: a caller's commit never shares memory with
+	// the cache or with another caller's.
+	s.mu.Lock()
+	c := e.commit
+	c.Parents = append([]string(nil), e.commit.Parents...)
+	paths := append([]string(nil), e.paths...)
+	sig, checked := s.sigs[sha]
+	s.mu.Unlock()
+	if !checked {
+		sig = Signature{Status: SigPending}
+	}
+	c.Signature = sig
+	return c, paths, nil
 }
 
 // setStats fills a commit's stats from its diff against its first parent, or
 // against the empty tree for a root commit, and returns the paths it changes.
 func (s *GitSource) setStats(ctx context.Context, c *Commit) ([]string, error) {
-	old := ""
-	var err error
+	// A root commit is compared with the empty tree.
+	old := s.emptyTree
 	if len(c.Parents) > 0 {
 		old = c.Parents[0]
-	} else if old, err = s.emptyTreeID(ctx); err != nil {
-		return nil, err
 	}
 	out, err := s.numstat(ctx, "--end-of-options", old, c.SHA)
 	if err != nil {
@@ -287,19 +334,10 @@ func touchesGitAttributes(paths []string) bool {
 	return false
 }
 
-func (s *GitSource) emptyTreeID(ctx context.Context) (string, error) {
-	if s.emptyTree != "" {
-		return s.emptyTree, nil
-	}
-	out, err := s.run(ctx, "hash-object", "-t", "tree", "--stdin")
-	if err != nil {
-		return "", err
-	}
-	s.emptyTree = strings.TrimSpace(string(out))
-	if !s.g.ValidID(s.emptyTree) {
-		return "", fmt.Errorf("empty tree id %q", s.emptyTree)
-	}
-	return s.emptyTree, nil
+// emptyTreeID returns the id of the empty tree, resolved when the source
+// was opened.
+func (s *GitSource) emptyTreeID() string {
+	return s.emptyTree
 }
 
 // Stack resolves the scope now.
@@ -338,12 +376,12 @@ func (s *GitSource) Stack(ctx context.Context) (*Stack, error) {
 			return nil, err
 		}
 		for i := range commits {
-			paths, err := s.setStats(ctx, &commits[i])
+			c, paths, err := s.commitInfo(ctx, commits[i].SHA)
 			if err != nil {
 				return nil, err
 			}
+			commits[i] = c
 			attributesChanged = attributesChanged || touchesGitAttributes(paths)
-			commits[i].Signature = s.signature(ctx, commits[i].SHA)
 			fmt.Fprintf(fp, "commit %s\n", commits[i].SHA)
 		}
 		st.Commits = commits
@@ -381,7 +419,7 @@ func (s *GitSource) Stack(ctx context.Context) (*Stack, error) {
 	}
 	st.MoreHistory = s.parentOf(ctx, below) != ""
 	st.Fingerprint = hex.EncodeToString(fp.Sum(nil))
-	if attributesChanged || touchesGitAttributes(stagedPaths) || touchesGitAttributes(unstagedPaths) {
+	if attributesChanged || touchesGitAttributes(stagedPaths) || touchesGitAttributes(unstagedPaths) || touchesGitAttributes(untracked) {
 		st.Warnings = append(st.Warnings, WarningGitAttributes)
 	}
 	return st, nil
@@ -400,8 +438,10 @@ func (s *GitSource) untracked(ctx context.Context) ([]string, error) {
 	return paths, nil
 }
 
-// History returns commits of the first-parent chain older than before, or
-// than the scope's tip when before is empty.
+// History returns up to limit commits of the first-parent chain older than
+// before (a commit id); with before empty, older than the scope's base:
+// the merge-base of the resolved base and tip when the scope is a range,
+// HEAD otherwise. more reports whether older commits remain.
 func (s *GitSource) History(ctx context.Context, before string, limit int) ([]Commit, bool, error) {
 	if limit < 1 || limit > MaxHistoryPage {
 		return nil, false, fmt.Errorf("limit %d is outside 1 to %d", limit, MaxHistoryPage)
@@ -413,7 +453,7 @@ func (s *GitSource) History(ctx context.Context, before string, limit int) ([]Co
 			return nil, false, fmt.Errorf("unknown commit %q", before)
 		}
 		start = s.parentOf(ctx, before)
-	} else if start, err = s.tipCommit(ctx); err != nil {
+	} else if start, err = s.historyStart(ctx); err != nil {
 		return nil, false, err
 	}
 	if start == "" {
@@ -428,20 +468,36 @@ func (s *GitSource) History(ctx context.Context, before string, limit int) ([]Co
 		got = got[:limit]
 	}
 	for i := range got {
-		if _, err := s.setStats(ctx, &got[i]); err != nil {
+		c, _, err := s.commitInfo(ctx, got[i].SHA)
+		if err != nil {
 			return nil, false, err
 		}
-		got[i].Signature = s.signature(ctx, got[i].SHA)
+		got[i] = c
 	}
 	return got, more, nil
 }
 
-// tipCommit is the scope's tip: its B, or HEAD with no range.
-func (s *GitSource) tipCommit(ctx context.Context) (string, error) {
-	if s.scope.BaseExpr != "" {
-		return s.resolveCommit(ctx, s.scope.TipExpr)
+// historyStart is where a scope's history begins: the tip (HEAD) without a
+// range, whose stack holds no commits; with a range, the commit below its
+// base, the merge-base of the resolved base and tip. Both are resolved on
+// every call, since branch names move while a review is open.
+func (s *GitSource) historyStart(ctx context.Context) (string, error) {
+	if s.scope.BaseExpr == "" {
+		return s.headCommit(ctx)
 	}
-	return s.headCommit(ctx)
+	base, err := s.resolveCommit(ctx, s.scope.BaseExpr)
+	if err != nil {
+		return "", err
+	}
+	tip, err := s.resolveCommit(ctx, s.scope.TipExpr)
+	if err != nil {
+		return "", err
+	}
+	base, err = s.mergeBase(ctx, base, tip)
+	if err != nil {
+		return "", err
+	}
+	return s.parentOf(ctx, base), nil
 }
 
 // signature returns a commit's signature status: a cached result, or

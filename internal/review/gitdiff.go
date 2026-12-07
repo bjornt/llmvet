@@ -38,9 +38,7 @@ func (s *GitSource) Diff(ctx context.Context, v View, opts DiffOptions) (*ViewDi
 		vd.New = Version{Kind: VersionCommit, SHA: v.To}
 		if parent == "" {
 			// The oldest commit is a root: its side is the empty tree.
-			if parent, err = s.emptyTreeID(ctx); err != nil {
-				return nil, err
-			}
+			parent = s.emptyTreeID()
 		}
 		revisions = []string{parent, v.To}
 	case ViewStaged:
@@ -67,11 +65,7 @@ func (s *GitSource) Diff(ctx context.Context, v View, opts DiffOptions) (*ViewDi
 			revisions = []string{head}
 		} else {
 			// Before the first commit, HEAD's side is the empty tree.
-			tree, err := s.emptyTreeID(ctx)
-			if err != nil {
-				return nil, err
-			}
-			revisions = []string{tree}
+			revisions = []string{s.emptyTreeID()}
 		}
 	default:
 		return nil, fmt.Errorf("unknown view kind %q", v.Kind)
@@ -135,12 +129,13 @@ func (s *GitSource) Diff(ctx context.Context, v View, opts DiffOptions) (*ViewDi
 	}
 
 	untrackedCount := 0
+	var untrackedPaths []string
 	if worktree {
-		untracked, err := s.addWorktree(ctx, &files, opts)
-		if err != nil {
+		var err error
+		if untrackedPaths, err = s.addWorktree(ctx, &files, opts); err != nil {
 			return nil, err
 		}
-		untrackedCount = len(untracked)
+		untrackedCount = len(untrackedPaths)
 	}
 	for i := range files {
 		if path.Base(files[i].Path) == ".gitattributes" || path.Base(files[i].OldPath) == ".gitattributes" {
@@ -149,8 +144,15 @@ func (s *GitSource) Diff(ctx context.Context, v View, opts DiffOptions) (*ViewDi
 		}
 	}
 	vd.Files = files
+	// A directory holding a repository is an untracked path, not a file.
+	paths := false
+	for _, p := range untrackedPaths {
+		paths = paths || strings.HasSuffix(p, "/")
+	}
 	switch {
 	case !worktree:
+	case paths:
+		vd.Description = fmt.Sprintf("%s changes, including %d untracked paths", vd.Label, untrackedCount)
 	case untrackedCount == 1:
 		vd.Description = fmt.Sprintf("%s changes, including %d untracked file", vd.Label, untrackedCount)
 	case untrackedCount > 1:
@@ -256,7 +258,7 @@ func (s *GitSource) addWorktree(ctx context.Context, files *[]diff.File, opts Di
 			}
 			// A symlink's content is its target, which is read and never opened.
 			if wf, err := s.work.read(f.Path); err == nil && wf.kind == fileSymlink {
-				f.NewID = wf.id
+				f.NewID, f.Lossy = wf.id, !utf8.Valid(wf.data)
 			}
 		case diff.KindSubmodule:
 			continue
@@ -368,7 +370,7 @@ func (s *GitSource) untrackedFile(path string, converted bool) (f diff.File, ok 
 	switch wf.kind {
 	case fileSymlink:
 		f.Kind, f.NewMode, f.NewID = diff.KindSymlink, wf.mode, wf.id
-		f.Hunks = contentHunks(wf.data)
+		f.Hunks = contentHunks(&f, wf.data)
 	case fileDir:
 		f.Kind = diff.KindNested
 	case fileSpecial:
@@ -378,11 +380,13 @@ func (s *GitSource) untrackedFile(path string, converted bool) (f diff.File, ok 
 		switch {
 		case diff.IsBinary(wf.data):
 			f.Kind, f.Binary, f.Size = diff.KindBinary, true, wf.size
+			if !converted {
+				f.NewID = wf.id
+			}
 		case wf.size > MaxBlobBytes:
 			f.Kind, f.Size = diff.KindTooLarge, wf.size
 		default:
-			f.Hunks = contentHunks(wf.data)
-			f.Lossy = !utf8.Valid(wf.data)
+			f.Hunks = contentHunks(&f, wf.data)
 			if converted {
 				f.Converted = true
 			} else {
@@ -393,12 +397,14 @@ func (s *GitSource) untrackedFile(path string, converted bool) (f diff.File, ok 
 	return f, true
 }
 
-// contentHunks renders whole content as one hunk adding every line.
-func contentHunks(content []byte) []diff.Hunk {
+// contentHunks renders whole content as one hunk adding every line, and
+// marks the file lossy when the content isn't valid UTF-8.
+func contentHunks(f *diff.File, content []byte) []diff.Hunk {
 	lines := bytes.Split(bytes.TrimSuffix(content, []byte("\n")), []byte("\n"))
 	if len(content) == 0 {
 		lines = nil
 	}
+	f.Lossy = !utf8.Valid(content)
 	h := diff.Hunk{OldStart: 0, NewStart: 1, NewLines: len(lines), Lines: []diff.Line{}}
 	for _, l := range lines {
 		n := len(h.Lines) + 1

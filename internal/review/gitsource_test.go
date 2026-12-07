@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -909,4 +910,247 @@ func TestSignatures_SSH(t *testing.T) {
 		t.Errorf("cached signatures = %+v", []Signature{again.Commits[0].Signature, again.Commits[1].Signature, again.Commits[2].Signature})
 	}
 	_ = signedSHA
+}
+
+// TestSource_ConcurrentUse: every method runs at once against one source.
+// Under go test -race it also checks the cache is used under one lock.
+func TestSource_ConcurrentUse(t *testing.T) {
+	r := gittest.New(t)
+	_, _, _, _ = buildHistory(r)
+	r.Write("a.txt", "a\nstaged\n")
+	r.Add("a.txt")
+	r.Write("m.txt", "m\nunstaged\n")
+	r.Write("new.txt", "new\n")
+	s := openSource(t, r, Scope{})
+	ctx := context.Background()
+	blob := strings.TrimSpace(r.Git("rev-parse", "HEAD:a.txt"))
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 200)
+	for range 4 {
+		for _, v := range []View{{Kind: ViewStaged}, {Kind: ViewUnstaged}, {Kind: ViewCommits, From: "", To: ""}, {Kind: ViewUncommitted}} {
+			wg.Add(1)
+			go func(v View) {
+				defer wg.Done()
+				if v.Kind == ViewCommits {
+					v.From, v.To = strings.TrimSpace(r.Git("rev-parse", "HEAD")), strings.TrimSpace(r.Git("rev-parse", "HEAD"))
+				}
+				if _, err := s.Diff(ctx, v, DiffOptions{Context: 3}); err != nil {
+					errs <- err
+				}
+			}(v)
+		}
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			if _, err := s.Stack(ctx); err != nil {
+				errs <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := s.Blobs(ctx, []string{blob}); err != nil {
+				errs <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			st, err := s.Stack(ctx)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if err := s.CheckSignatures(ctx, st); err != nil {
+				errs <- err
+			}
+			if _, _, err := s.History(ctx, "", 5); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}
+
+// TestSource_ReturnsCopies: a stack a caller holds can be changed without
+// affecting what a later call returns, and signatures are cached.
+func TestSource_ReturnsCopies(t *testing.T) {
+	r := gittest.New(t)
+	root, _, _, _ := buildHistory(r)
+	s := openSource(t, r, Scope{Requested: root + "..", BaseExpr: root, TipExpr: "HEAD"})
+	st, err := s.Stack(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Base == nil || len(st.Commits) == 0 {
+		t.Fatalf("stack = %+v", st)
+	}
+	before := *st.Base
+	st.Base.Subject = "changed"
+	st.Base.Signature = Signature{Status: SigGood}
+	st.Commits[0].Subject = "changed"
+	st.Commits[0].Parents[0] = "changed"
+	again, err := s.Stack(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Base.Subject != before.Subject || again.Base.Signature.Status != SigPending || again.Commits[0].Subject == "changed" {
+		t.Errorf("a later stack reflects changes made to an earlier one: %+v", again)
+	}
+	if len(again.Commits[0].Parents) == 0 || again.Commits[0].Parents[0] == "changed" {
+		t.Errorf("parents = %v", again.Commits[0].Parents)
+	}
+}
+
+// TestHistory_RangePagesFromBase: with a range, history starts below the
+// range's base, so no commit of the stack is in the first page.
+func TestHistory_RangePagesFromBase(t *testing.T) {
+	r := gittest.New(t)
+	root, side, main, merge := buildHistory(r)
+	s := openSource(t, r, Scope{Requested: main + "..", BaseExpr: main, TipExpr: "HEAD"})
+	inStack := map[string]bool{merge: true, main: true}
+	if st, err := s.Stack(context.Background()); err != nil || len(st.Commits) != 1 {
+		t.Fatalf("stack = %d commits, %v; want the merge only", len(st.Commits), err)
+	}
+	page, more, err := s.History(context.Background(), "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 1 || page[0].SHA != root || more {
+		t.Fatalf("page = %d commits starting at %s, more %v; want root only", len(page), page[0].Short, more)
+	}
+	for _, c := range page {
+		if inStack[c.SHA] {
+			t.Errorf("history page holds stack commit %s", c.Short)
+		}
+	}
+	if _, _, err := s.History(context.Background(), "not-an-id", 5); err == nil {
+		t.Error("History accepted an unknown commit")
+	}
+	_ = side
+}
+
+// TestStack_UntrackedGitattributesWarns: an untracked .gitattributes changes
+// the attributes in effect as much as a tracked change does.
+func TestStack_UntrackedGitattributesWarns(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("a.txt", "a\n")
+	r.Commit("init", "a.txt")
+	r.Write(".gitattributes", "*.txt binary\n")
+	s := openSource(t, r, Scope{})
+	st, err := s.Stack(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(st.Warnings, WarningGitAttributes) {
+		t.Errorf("stack warnings = %v; want %s for an untracked .gitattributes", st.Warnings, WarningGitAttributes)
+	}
+	if st.Uncommitted == nil || st.Uncommitted.Unstaged.Untracked != 1 {
+		t.Errorf("uncommitted = %+v", st.Uncommitted)
+	}
+	vd, err := s.Diff(context.Background(), View{Kind: ViewUnstaged}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := fileByName(t, vd.Files, ".gitattributes"); f.NewID != blobID([]byte("*.txt binary\n"), 40) {
+		t.Errorf(".gitattributes = %+v, want the id of its content", f)
+	}
+}
+
+// TestDiff_UntrackedBinaryAndNestedPaths: an untracked binary file has the id
+// of its content, and a directory holding a repository counts as an
+// untracked path, not a file.
+func TestDiff_UntrackedBinaryAndNestedPaths(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("a.txt", "a\n")
+	r.Commit("init", "a.txt")
+	r.Write("bin.dat", "a\x00b\n")
+	if err := os.MkdirAll(r.Join("nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "init", "-q", r.Join("nested")).Run(); err != nil {
+		t.Fatal(err)
+	}
+	s := openSource(t, r, Scope{})
+	vd, err := s.Diff(context.Background(), View{Kind: ViewUnstaged}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := fileByName(t, vd.Files, "bin.dat"); f.Kind != diff.KindBinary || f.NewID != blobID([]byte("a\x00b\n"), 40) {
+		t.Errorf("bin.dat = %+v, want a binary file with the id of its content", f)
+	}
+	if !strings.Contains(vd.Description, "2 untracked paths") {
+		t.Errorf("description = %q; want the nested repository counted as a path", vd.Description)
+	}
+	st, err := s.Stack(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Uncommitted.Unstaged.Untracked != 2 {
+		t.Errorf("untracked = %d, want 2 paths", st.Uncommitted.Unstaged.Untracked)
+	}
+	blobs, err := s.Blobs(context.Background(), []string{blobID([]byte("a\x00b\n"), 40)})
+	if err != nil || len(blobs) != 1 {
+		t.Errorf("Blobs of the binary file = %d, %v; want its content", len(blobs), err)
+	}
+}
+
+// TestDiff_LossySymlinkTarget: a symlink target that isn't valid UTF-8 is
+// marked lossy, tracked or untracked.
+func TestDiff_LossySymlinkTarget(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("a.txt", "a\n")
+	r.Commit("init", "a.txt")
+	bad := "/tmp/bad\xfftarget"
+	r.Symlink("link", bad)
+	r.Add("link")
+	r.Commit("link", "link")
+	r.Remove("link")
+	r.Symlink("link", "/tmp/other\xfftarget")
+	r.Symlink("untracked-link", bad)
+	s := openSource(t, r, Scope{})
+	for _, v := range []View{{Kind: ViewUnstaged}, {Kind: ViewUncommitted}} {
+		vd, err := s.Diff(context.Background(), v, DiffOptions{Context: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"link", "untracked-link"} {
+			if f := fileByName(t, vd.Files, name); f.Kind != diff.KindSymlink || !f.Lossy {
+				t.Errorf("%s: %s = %+v, want a lossy symlink", v, name, f)
+			}
+		}
+	}
+	head := strings.TrimSpace(r.Git("rev-parse", "HEAD"))
+	vd, err := s.Diff(context.Background(), View{Kind: ViewCommits, From: head, To: head}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := fileByName(t, vd.Files, "link"); !f.Lossy {
+		t.Errorf("the committed link in its own commit: %+v, want lossy", f)
+	}
+}
+
+// TestStats_ComputedOncePerCommit: a commit's metadata and stats come from
+// the cache once computed, however many stacks and pages name it.
+func TestStats_ComputedOncePerCommit(t *testing.T) {
+	r := gittest.New(t)
+	_, _, _, _ = buildHistory(r)
+	s := openSource(t, r, Scope{})
+	for range 3 {
+		if _, err := s.Stack(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.History(context.Background(), "", 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.mu.Lock()
+	computed, cached := s.statsComputed, len(s.commits)
+	s.mu.Unlock()
+	if cached == 0 || computed != cached {
+		t.Errorf("stats computed %d times for %d cached commits; want once each", computed, cached)
+	}
 }
