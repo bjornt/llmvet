@@ -916,12 +916,14 @@ func TestSignatures_SSH(t *testing.T) {
 // Under go test -race it also checks the cache is used under one lock.
 func TestSource_ConcurrentUse(t *testing.T) {
 	r := gittest.New(t)
-	_, _, _, _ := buildHistory(r)
+	root, _, _, _ := buildHistory(r)
 	r.Write("a.txt", "a\nstaged\n")
 	r.Add("a.txt")
 	r.Write("m.txt", "m\nunstaged\n")
 	r.Write("new.txt", "new\n")
-	s := openSource(t, r, Scope{})
+	// A range scope: the stack has commits and a base, so CheckSignatures
+	// checks and caches several commits while the other methods run.
+	s := openSource(t, r, Scope{Requested: root + "..", BaseExpr: root, TipExpr: "HEAD"})
 	ctx := context.Background()
 	blob := strings.TrimSpace(r.Git("rev-parse", "HEAD:a.txt"))
 
@@ -972,6 +974,11 @@ func TestSource_ConcurrentUse(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Error(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.sigs) < 3 {
+		t.Errorf("signature cache holds %d checks, want the stack's commits and its base", len(s.sigs))
 	}
 }
 
