@@ -8,26 +8,30 @@ the UI, and the order of work (9).
 
 ## 0. Current state
 
-What the code does today, and what replaces it.
+What the code does today, and what replaces it. Phase 1 (9.3, release
+0.4.x) is done; "Today" describes the code since then.
 
 | Area | Today | Replaced by |
 |---|---|---|
 | Process model | `llmvet` starts an HTTP server on a random port, opens the browser, blocks until submit/approve, exits | A long-running daemon (`llmvet serve`) and a client (`llmvet [RANGE]`) that runs in the repository (1) |
-| Git access | `internal/diff/run.go` `Run(staged bool)`: `git diff [--cached]` in the process's cwd, plus `git ls-files --others` and `os.ReadFile` per untracked path | `internal/git` and `internal/review`, running in the client (2) |
-| Parsing | `internal/diff/diff.go` `Parse`: `diff --git a/… b/…` headers only, no modes, no blob ids | `Parse` extended (modes, blob ids, quoted paths; 7.3) |
-| Server seam | `server.DiffFn func(staged bool) (*diff.Diff, error)` | `review.Source` interface, implemented locally in the client and remotely in the daemon (2.6) |
-| API | `GET /api/diff?staged=`, `POST /api/submit`, `GET`/`POST /api/approve` | Client protocol (3) and UI API (4) |
+| Git access | `review.GitSource` through `internal/git`: one `git diff --patch-with-raw -z` per view, working-tree files read through one `os.Root` (2, 7) | The same code, running in the client instead of the one-shot server (2) |
+| Parsing | `internal/diff/diff.go` `Parse`: raw entries paired with their patches, modes, blob ids, quoted paths (7.3) | Unchanged |
+| Server seam | `review.Source`, implemented locally by `review.GitSource` | `remoteSource` in the daemon, asking the client (2.6) |
+| API | `GET /api/diff?staged=`, `POST /api/submit`, `POST /api/approve`; every request checked for `Host` and `Origin` | Client protocol (3) and UI API (4) |
 | Comments | Held only in the browser; lost on reload | Held and persisted by the daemon (5) |
 | CLI | No positional arguments | `llmvet serve`, `llmvet [flags] [RANGE]`, `llmvet open` |
-| MCP | `server.New(diff.Run, …)` in `internal/mcp/mcp.go` | The MCP server becomes a client of the daemon |
+| MCP | `server.New(GitSource, …)` in `internal/mcp/mcp.go` | The MCP server becomes a client of the daemon |
 
-Two problems in today's API that this plan removes:
+Two problems in the one-shot API that this plan removes:
 
-- **Cross-site approval.** `/api/approve` accepts `GET` (unused by the
-  frontend) and a body-less `POST`, which browsers send cross-origin without
-  a preflight, and the server checks neither `Origin` nor `Host`. Any web
-  page in the reviewer's browser can approve the review if it finds the
-  port. The UI API's authentication (4.1) fixes this.
+- **Cross-site approval** (fixed in 0.4.x). Before, `/api/approve` accepted
+  `GET` (unused by the frontend) and a body-less `POST`, which browsers
+  send cross-origin without a preflight, and the server checked neither
+  `Origin` nor `Host`, so any web page in the reviewer's browser could
+  approve the review if it found the port. Now only the frontend's `POST`
+  approves, and every request must name the server's own loopback address
+  and port; an `Origin` header, when a browser sends one, must be the
+  page's own. The UI API's authentication (4.1) replaces these checks.
 - **Reload loses the review.** Comments live only in React state.
 
 ## 1. Architecture
@@ -386,23 +390,31 @@ type ViewDiff struct {
 |---|---|
 | `old_mode`, `new_mode` | `100644`, `100755`, `120000` (symlink), `160000` (submodule) |
 | `old_oid`, `new_oid` | Git object id of each side's content, **including working-tree content** (2.5). The daemon's blob cache and comment anchoring rely on every side having one |
-| `kind` | `text`, `binary`, `symlink`, `submodule`, `special` (FIFO etc.), `too_large` |
+| `kind` | `text`, `binary`, `symlink`, `submodule`, `special` (FIFO etc.), `too_large`, `nested` (an untracked directory holding a repository) |
 | `size` | Bytes, for `too_large` and binary files |
 | `untracked` | Replaces today's top-level `untracked` list |
+| `converted` | The working-tree side's content is converted for the diff (7.4); it has no blob id |
+| `lossy` | Content isn't valid UTF-8; invalid bytes were replaced by U+FFFD (7.3) |
 
-ETags: a commits view is immutable, so its ETag is the view string plus the
-diff options. Views on the index or working tree hash the raw diff output.
+`ViewDiff` also carries `Warnings []string` (`gitattributes_changed`, 7.4)
+and `TooLarge bool`: the view's diff exceeded the client's output cap, so
+it has no files and the UI shows it as too large. `Stack` carries
+`Warnings` too.
+
+`DiffOptions` has `Context` (lines around each change, 0 to 50, 3 by
+default) and `Whitespace` (`""`, or `"ignore"` for `git diff -w`).
 
 ### 2.5 Blobs
 
-The daemon needs whole file versions for line translation (5.4) and, later,
 for expanding context. Every version is named by its Git object id:
 
 - Commit and index sides: the blob ids from the diff (`--full-index`).
-- Working-tree side: the client computes the id Git would give the content
-  (`blob <size>\0<content>`, hashed with the repository's object format,
-  SHA-1 or SHA-256) without writing to the object store. For a symlink, the
-  content is the link target, as Git stores it.
+- Working-tree side: the raw entry names no id for working-tree content
+  (Git prints zeros), so the client reads the file itself and computes the
+  id Git would give the content (`blob <size>\0<content>`, hashed with the
+  repository's object format, SHA-1 or SHA-256) without writing to the
+  object store. For a symlink, the content is the link target, as Git
+  stores it. A converted file and an untracked file above 1 MiB get no id.
 - `Blobs(ids)` returns content for ids the client can produce: from the
   object store (`git cat-file --batch`), or from the working-tree file whose
   content currently hashes to that id. Content above 1 MiB isn't sent; those
@@ -429,7 +441,7 @@ type Source interface {
   the review's client over the client protocol and answers from its caches
   where it can.
 - The daemon's UI API is written against `Source`, so server tests inject a
-  fake, as they inject `DiffFn` today. `GitSource` is tested against real
+  fake `Source`, as they do today. `GitSource` is tested against real
   temporary repositories (commits, merges, root commits, staged, unstaged,
   untracked, signatures).
 
@@ -443,8 +455,8 @@ internal/server   UI API over Source; comments; prompt formatting
 internal/linemap  line translation between two blobs (5.4)
 ```
 
-`DiffFn`, `diff.Run`, `diff.Diff.Staged`/`Untracked`, `/api/diff`,
-`/api/submit` and `/api/approve` are removed, not kept alongside.
+`/api/diff`, `/api/submit`, `/api/approve` and the interim JSON mapping of
+`/api/diff` are removed, not kept alongside.
 
 ## 3. Client protocol
 
@@ -954,11 +966,13 @@ print nothing on stdout. Exit codes are as in 6.1.
   (2.1); everything after that passes SHAs only.
 - SHAs and blob ids from the daemon must be lowercase hex of the
   repository's hash length, and are checked with
-  `git rev-parse --verify --end-of-options <sha>^{commit}` (or `cat-file -e`
-  for blobs) before use.
+  `git rev-parse --verify --end-of-options <sha>^{commit}` (SHAs) or by
+  looking the id up in `git cat-file --batch`, which reports a missing id
+  without failing (blobs), before use.
 - Output format is pinned against user config: `--no-color --no-ext-diff
   --no-textconv --text --src-prefix=a/ --dst-prefix=b/ --no-relative
-  --submodule=short --full-index`, and `-c core.quotePath=true
+  --submodule=short --full-index --abbrev=<hash length>` (raw entries carry
+  abbreviated ids by default), and `-c core.quotePath=true
   -c log.showSignature=false`.
 - Environment: `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`,
   `GIT_PAGER=cat`.
@@ -972,15 +986,22 @@ print nothing on stdout. Exit codes are as in 6.1.
 
 - File metadata (status, modes, blob ids, paths) comes from `git diff --raw
   -z`, where paths are NUL-terminated and need no unquoting. The patch text
-  comes from the same diff. Preferably one invocation
-  (`--patch-with-raw -z`) so both describe the same state; if its output is
-  awkward to split, two invocations, with a mismatch check and one retry
-  for views on the working tree. **[to verify in implementation]**
-- `Parse` unquotes C-quoted paths in `diff --git`, `---`/`+++` and
-  `rename`/`copy` lines, and every patch must match its raw entry, in
-  order. A mismatch fails the view with an error; a hostile file name can
-  never be shown under another file's name. Paths containing ` b/` are
-  split using the raw entry, not by searching the header.
+  comes from the same invocation, `git diff --patch-with-raw -z`, so both
+  describe one state. **Verified in phase 1: one invocation is practical to
+  split.** Git prints every raw entry first (a rename or copy holds two
+  paths), then an empty record as the separator, then the patches in the
+  same order. The raw section is read record by record rather than found by
+  searching for the separator, because the patch of a binary file can
+  contain NUL bytes. Each patch ends where the next `diff --git ` line
+  starts, which no hunk line can begin with. Entries and patches are paired
+  by position; a count mismatch, or a patch that doesn't describe its entry,
+  fails the view.
+- `Parse` decodes C-quoted paths in `diff --git`, `---`/`+++` and
+  `rename`/`copy` lines. Git quotes each name separately, prefix included
+  (`"a/x\tb"`), and follows a plain name that contains spaces with a tab in
+  `---`/`+++` lines. A header line is accepted only when the name it holds
+  equals the raw entry's path, so a hostile file name can never be shown
+  under another file's name, and paths containing ` b/` need no split.
 - Commit fields: NUL-separated, fixed field count (2.2).
 - Content that isn't valid UTF-8 is sent with invalid bytes replaced by
   U+FFFD and the file marked `lossy`. Blobs travel base64-encoded, so ids
@@ -1015,11 +1036,13 @@ print nothing on stdout. Exit codes are as in 6.1.
   - **regular file**: `OpenFile(O_RDONLY|O_NOFOLLOW|O_NONBLOCK)`, then the
     open file's `Stat` must still be a regular file and `os.SameFile` as
     the `Lstat` result. This closes the race where the agent swaps in a FIFO
-    or a symlink between the two calls. At most 1 MiB is read; larger
-    files are `too_large` with their size.
-  - **directory** (an untracked nested repository): listed as "nested
-    repository, not shown".
-  - **anything else** (FIFO, socket, device): `special`, never opened.
+    or a symlink between the two calls. At most 1 MiB of content is kept;
+    an untracked file larger than that is `too_large` with its size.
+  - **directory** (an untracked nested repository): listed with kind
+    `nested`, not shown.
+  - **anything else** (FIFO, socket, device): `special`, never opened. Git
+    doesn't offer such files among untracked files and can't track them, so
+    this arises only when a file changes type between `Lstat` and the open.
 - Untracked paths come from `git ls-files --others --exclude-standard -z`.
 - Commit and index content always comes from Git objects
   (`git cat-file --batch`), never from disk.
@@ -1048,7 +1071,7 @@ print nothing on stdout. Exit codes are as in 6.1.
 ### 7.7 Daemon: UI listener
 
 - Authentication and `Host`/`Origin` checks as in 4.1. No `GET` changes
-  state (today's `GET /api/approve` is gone).
+  state (`GET /api/approve` is gone since 0.4.x).
 - Response headers: `Content-Security-Policy: default-src 'none';
   script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;
   font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self';
@@ -1082,7 +1105,8 @@ a fake `Source` and a fake client speaking the protocol.
 | Committed symlink to a file outside the repo | `GitSource` | Kind `symlink`, content is the target path; the target's content appears in no `Source` output |
 | Untracked symlink to a file outside the repo | `GitSource` | Same |
 | Untracked symlink to a directory | `GitSource` | Listed as a symlink, not descended |
-| FIFO in the working tree | `GitSource` | Kind `special`; `Diff` returns promptly |
+| FIFO in the working tree | `GitSource` | Not listed: Git offers no FIFO among untracked files. `Diff` returns promptly |
+| SSH-signed commit, unsigned commit, key missing from `allowedSignersFile` | `GitSource` | `good`, `none`, `untrusted`; skipped with a message when `ssh-keygen` is missing |
 | FIFO opened through the regular-file path | Unit test of the open helper | Rejected without blocking |
 | `.gitattributes` marking a text file `binary` | `GitSource` | Text diff shown, `gitattributes_changed` warning |
 | Files named with a tab, `"`, `\`, and a directory `x b` containing `y.txt` | `GitSource`, `prompt` | Correct paths and hunks; C-quoted in the prompt |
@@ -1472,6 +1496,12 @@ the architecture changes.
   temporary repositories; signatures good, unsigned and unknown key (SSH
   signing with a temporary `allowedSignersFile`); a cross-origin `POST`
   rejected; the harness flow unchanged.
+
+**Status: done** (release 0.4.x). Changes found while implementing: one
+`git diff --patch-with-raw -z` is used (7.3); Git names no id for
+working-tree content in raw entries, so `GitSource` computes it (2.5);
+Git offers no FIFO among untracked files, so a FIFO never reaches a diff
+(7.5); an unknown signing key is reported by Git as `untrusted` (7.9).
 
 ### 9.4 Phase 2: service and client (release 0.5.0)
 
