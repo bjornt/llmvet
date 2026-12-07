@@ -151,6 +151,23 @@ func TestHandleDiff_MapsKindsToFrontendShape(t *testing.T) {
 	}
 }
 
+// TestHandleDiff_MapsUnmergedToModified: the current frontend knows no
+// "unmerged" status, so /api/diff reports the file as modified.
+func TestHandleDiff_MapsUnmergedToModified(t *testing.T) {
+	src := &fakeSource{diffFn: func(v review.View, _ review.DiffOptions) (*review.ViewDiff, error) {
+		return &review.ViewDiff{View: v, Files: []diff.File{{Path: "f", OldPath: "f", Status: diff.StatusUnmerged, Kind: diff.KindText}}}, nil
+	}}
+	srv := newTestServer(t, src)
+	var body interimDiff
+	rec := do(srv, http.MethodGet, "/api/diff?staged=true", "", nil)
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body, err)
+	}
+	if len(body.Files) != 1 || body.Files[0].Status != diff.StatusModified {
+		t.Errorf("files = %+v, want one modified file", body.Files)
+	}
+}
+
 // TestInterimJSONShape locks the field names the current frontend reads from
 // /api/diff, and that the fields it doesn't read are omitted when empty.
 func TestInterimJSONShape(t *testing.T) {

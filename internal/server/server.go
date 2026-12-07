@@ -270,6 +270,10 @@ func toInterim(vd *review.ViewDiff, staged bool) interimDiff {
 		case diff.KindBinary, diff.KindSpecial, diff.KindNested, diff.KindTooLarge:
 			f.Binary = true
 		}
+		if f.Status == diff.StatusUnmerged {
+			// The current frontend knows no unmerged status.
+			f.Status = diff.StatusModified
+		}
 		if f.Untracked {
 			out.Untracked = append(out.Untracked, f.Path)
 		}

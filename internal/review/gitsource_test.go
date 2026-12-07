@@ -688,6 +688,72 @@ func TestDiff_ConvertedWorkingTreeFile(t *testing.T) {
 	}
 }
 
+// TestDiff_UnmergedPaths: a path with unresolved conflict markers is listed
+// in every view. The staged view has no hunks for it; the unstaged view
+// shows the working-tree file with its markers against the "ours" stage; the
+// uncommitted view compares HEAD, which holds "ours", with the working tree,
+// so Git itself prints that patch, as a modification.
+func TestDiff_UnmergedPaths(t *testing.T) {
+	r := gittest.New(t)
+	r.Conflict("f.txt", "base\n", "ours\n", "theirs\n")
+	r.Write("clean.txt", "clean\n")
+	s := openSource(t, r, Scope{})
+	ours, working := blobID([]byte("ours\n"), 40), "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> theirs-branch\n"
+
+	vd, err := s.Diff(context.Background(), View{Kind: ViewStaged}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatalf("staged: %v", err)
+	}
+	if f := fileByName(t, vd.Files, "f.txt"); f.Status != diff.StatusUnmerged || f.Hunks != nil || f.OldID != ours {
+		t.Errorf("staged f.txt = %+v, want unmerged without hunks", f)
+	}
+
+	for _, tc := range []struct {
+		view   View
+		status string
+	}{
+		{View{Kind: ViewUnstaged}, diff.StatusUnmerged},
+		{View{Kind: ViewUncommitted}, diff.StatusModified},
+	} {
+		vd, err := s.Diff(context.Background(), tc.view, DiffOptions{Context: 3})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.view, err)
+		}
+		f := fileByName(t, vd.Files, "f.txt")
+		if f.Status != tc.status || f.NewID != blobID([]byte(working), 40) || f.OldID != ours {
+			t.Errorf("%s: f.txt = %+v, want %s with ids of both sides", tc.view, f, tc.status)
+		}
+		if len(f.Hunks) != 1 || f.Hunks[0].OldStart != 1 || f.Hunks[0].OldLines != 1 || f.Hunks[0].NewLines != 5 {
+			t.Errorf("%s: hunks = %+v, want one hunk turning ours into the marked file", tc.view, f.Hunks)
+			continue
+		}
+		if lines := f.Hunks[0].Lines; lines[0].Content != "<<<<<<< HEAD" || lines[0].Type != "insert" || lines[1].Content != "ours" || lines[1].Type != "context" {
+			t.Errorf("%s: hunk lines = %+v", tc.view, lines)
+		}
+	}
+}
+
+// TestDiff_UnmergedHostileName: the diff asked of Git for an unmerged path
+// names the path with a literal pathspec, so glob characters in it are not
+// patterns.
+func TestDiff_UnmergedHostileName(t *testing.T) {
+	for _, name := range []string{"we*ird", "new\nline", "-dash", "a[br]acket"} {
+		t.Run(name, func(t *testing.T) {
+			r := gittest.New(t)
+			r.Conflict(name, "base\n", "ours\n", "theirs\n")
+			s := openSource(t, r, Scope{})
+			vd, err := s.Diff(context.Background(), View{Kind: ViewUnstaged}, DiffOptions{Context: 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := fileByName(t, vd.Files, name)
+			if f.Status != diff.StatusUnmerged || len(f.Hunks) != 1 || f.Hunks[0].Lines[0].Content != "<<<<<<< HEAD" {
+				t.Errorf("%q = %+v, want the diff of the marked working-tree file", name, f)
+			}
+		})
+	}
+}
+
 // TestDiff_GitlinkAtCommitInThisRepository: a submodule entry whose commit
 // id exists in the parent repository names a commit object, not a blob. It
 // is shown as a submodule in every view rather than failing it.

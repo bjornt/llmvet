@@ -136,7 +136,7 @@ func (s *GitSource) Diff(ctx context.Context, v View, opts DiffOptions) (*ViewDi
 
 	untrackedCount := 0
 	if worktree {
-		untracked, err := s.addWorktree(ctx, &files)
+		untracked, err := s.addWorktree(ctx, &files, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -223,7 +223,7 @@ func (s *GitSource) commitsView(ctx context.Context, v View) (string, string, st
 // every changed regular file and every untracked file through the root,
 // decides binary-ness from the content, and gives each file the id of its
 // content. It returns the untracked paths.
-func (s *GitSource) addWorktree(ctx context.Context, files *[]diff.File) ([]string, error) {
+func (s *GitSource) addWorktree(ctx context.Context, files *[]diff.File, opts DiffOptions) ([]string, error) {
 	untracked, err := s.untracked(ctx)
 	if err != nil {
 		return nil, err
@@ -264,7 +264,11 @@ func (s *GitSource) addWorktree(ctx context.Context, files *[]diff.File) ([]stri
 			if f.Status == diff.StatusDeleted {
 				continue
 			}
-			s.applyWorktree(f, converted[f.Path])
+			if f.Status == diff.StatusUnmerged {
+				s.diffUnmerged(ctx, f, converted[f.Path], opts)
+			} else {
+				s.applyWorktree(f, converted[f.Path])
+			}
 		}
 		if f.NewID != "" {
 			ids[f.Path] = f.NewID
@@ -284,6 +288,46 @@ func (s *GitSource) addWorktree(ctx context.Context, files *[]diff.File) ([]stri
 	s.worktreeIDs = ids
 	s.mu.Unlock()
 	return untracked, nil
+}
+
+// diffUnmerged gives an unmerged path the diff Git doesn't print for it: the
+// working-tree file, conflict markers included, against the "ours" stage
+// (stage 2), asked from Git for this one path. The path keeps its unmerged
+// status. When the file can't be read, or Git can't diff it, the path stays
+// as parsed: unmerged, without hunks.
+func (s *GitSource) diffUnmerged(ctx context.Context, f *diff.File, converted bool, opts DiffOptions) {
+	wf, err := s.work.read(f.Path)
+	if err != nil || wf.kind != fileRegular {
+		return
+	}
+	f.NewMode = wf.mode
+	if diff.IsBinary(wf.data) {
+		f.Kind, f.Binary, f.Size = diff.KindBinary, true, wf.size
+		if !converted && wf.size <= MaxBlobBytes {
+			f.NewID = wf.id
+		}
+		return
+	}
+	options := []string{"--no-renames"}
+	if opts.Whitespace == WhitespaceIgnore {
+		options = append(options, "-w")
+	}
+	// The pathspec is literal, so no character of a hostile name is a glob.
+	out, err := s.g.Diff(ctx, git.DefaultOutputCap, opts.Context, options, []string{f.OldID, "--", ":(literal)" + f.Path})
+	if err != nil {
+		return
+	}
+	e := diff.RawEntry{OldMode: f.OldMode, NewMode: wf.mode, OldID: f.OldID, Status: "U", Path: f.Path, OldPath: f.Path}
+	patched, err := diff.ParsePatch(out, e)
+	if err != nil {
+		return
+	}
+	f.Hunks, f.Lossy = patched.Hunks, patched.Lossy
+	if converted {
+		f.Converted = true
+	} else if wf.size <= MaxBlobBytes {
+		f.NewID = wf.id
+	}
 }
 
 // applyWorktree completes a tracked file whose new side is the working tree.

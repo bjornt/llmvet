@@ -564,3 +564,51 @@ func fileByPath(t *testing.T, files []File, path string) File {
 	t.Fatalf("%q missing from %d files", path, len(files))
 	return File{}
 }
+
+// TestParse_UnmergedPaths: `git diff --cached` lists a path with unresolved
+// conflict markers as a U entry followed by `* Unmerged path <path>` rather
+// than a patch. It becomes a file with status unmerged and no hunks.
+func TestParse_UnmergedPaths(t *testing.T) {
+	r := gittest.New(t)
+	r.Conflict("f.txt", "base\n", "ours\n", "theirs\n")
+	files, err := Parse(diffOutput(t, r, staged, nil))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("got %d files, want 1", len(files))
+	}
+	for _, name := range []string{"f.txt"} {
+		f := fileByPath(t, files, name)
+		want := strings.TrimSpace(r.Git("rev-parse", ":2:"+name))
+		if f.Status != StatusUnmerged || f.Hunks != nil || f.OldPath != name || f.OldID != want {
+			t.Errorf("%s = %+v, want unmerged without hunks and the stage-2 id %s", name, f, want)
+		}
+	}
+}
+
+// TestSplitRaw_UnmergedEntries: the combined entry `git diff` prints for an
+// unmerged path carries every stage; it is one entry, marked unmerged.
+func TestSplitRaw_UnmergedEntries(t *testing.T) {
+	id1, id2, id3 := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	zeros := strings.Repeat("0", 40)
+	in := "::100644 100755 100644 " + id1 + " " + id2 + " " + zeros + " MM\x00f\x00"
+	entries, rest, err := SplitRaw([]byte(in))
+	if err != nil || len(entries) != 1 || len(rest) != 0 {
+		t.Fatalf("SplitRaw = %+v, %q, %v", entries, rest, err)
+	}
+	e := entries[0]
+	want := []Stage{{"100644", id1}, {"100755", id2}}
+	if !e.Unmerged || !reflect.DeepEqual(e.Stages, want) || e.Path != "f" || e.OldID != id1 || e.NewMode != "100644" || e.Status != "U" {
+		t.Errorf("entry = %+v, want unmerged with stages %+v", e, want)
+	}
+	for name, bad := range map[string]string{
+		"a result id in place of the null": "::100644 100755 100644 " + id1 + " " + id2 + " " + id3 + " MM\x00f\x00",
+		"a status that isn't one":          "::100644 100755 100644 " + id1 + " " + id2 + " " + zeros + " MX\x00f\x00",
+		"one status letter":                "::100644 100755 100644 " + id1 + " " + id2 + " " + zeros + " M\x00f\x00",
+	} {
+		if _, _, err := SplitRaw([]byte(bad)); err == nil {
+			t.Errorf("SplitRaw accepted %s", name)
+		}
+	}
+}

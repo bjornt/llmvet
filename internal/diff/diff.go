@@ -26,6 +26,8 @@ const (
 	StatusDeleted  = "deleted"
 	StatusRenamed  = "renamed"
 	StatusCopied   = "copied"
+	// StatusUnmerged marks a path with unresolved conflict markers.
+	StatusUnmerged = "unmerged"
 )
 
 // Kinds of file, used in File.Kind. Git's modes decide symlink, submodule and
@@ -110,6 +112,21 @@ type RawEntry struct {
 	Status  string // Git's letter: A, C, D, M, R, T or U
 	Path    string // the path on the new side
 	OldPath string // the path on the old side; equals Path unless Status is R or C
+
+	// Unmerged marks a path with unresolved conflict markers. A comparison
+	// against the working tree prints it as a combined entry (`::`) whose
+	// Stages are the conflicting sides, "ours" then "theirs"; against the
+	// index or a commit, as a U entry whose old side is "ours". Either way
+	// Git prints no patch for it.
+	Unmerged bool
+	Stages   []Stage
+}
+
+// Stage is one side of an unmerged path as a combined entry lists it: the
+// "ours" stage (2) or the "theirs" stage (3). A missing side has no id.
+type Stage struct {
+	Mode string
+	ID   string
 }
 
 var hunkHeaderRE = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: (.*))?$`)
@@ -126,28 +143,30 @@ func SplitRaw(out []byte) ([]RawEntry, []byte, error) {
 		if end < 0 {
 			return nil, nil, errors.New("unterminated raw entry")
 		}
-		fields := strings.Fields(string(out[i : i+end]))
-		if len(fields) != 5 || !strings.HasPrefix(fields[0], ":") || !isStatus(fields[4]) {
-			return nil, nil, fmt.Errorf("malformed raw entry %q", out[i:i+end])
+		record := out[i : i+end]
+		colons := 0
+		for colons < len(record) && record[colons] == ':' {
+			colons++
 		}
-		status := fields[4][:1]
-		e := RawEntry{
-			OldMode: strings.TrimPrefix(fields[0], ":"),
-			NewMode: fields[1],
-			Status:  status,
-		}
+		fields := strings.Fields(string(record[colons:]))
+		var e RawEntry
 		var err error
-		if e.OldID, err = rawID(fields[2]); err != nil {
-			return nil, nil, err
+		switch {
+		case colons == 1 && len(fields) == 5 && isStatus(fields[4]):
+			e, err = plainEntry(fields)
+		case colons > 1 && len(fields) == 2*colons+3 && fields[2*colons+1] != "" && strings.Trim(fields[2*colons+1], "0") == "" && isCombinedStatus(fields[2*colons+2], colons):
+			e, err = combinedEntry(colons, fields)
+		default:
+			return nil, nil, fmt.Errorf("malformed raw entry %q", record)
 		}
-		if e.NewID, err = rawID(fields[3]); err != nil {
+		if err != nil {
 			return nil, nil, err
 		}
 		next := i + end + 1
 		if e.OldPath, next, err = cstring(out, next); err != nil {
 			return nil, nil, err
 		}
-		if status == "R" || status == "C" {
+		if e.Status == "R" || e.Status == "C" {
 			if e.Path, next, err = cstring(out, next); err != nil {
 				return nil, nil, err
 			}
@@ -167,10 +186,51 @@ func SplitRaw(out []byte) ([]RawEntry, []byte, error) {
 	return entries, out[i:], nil
 }
 
+// plainEntry reads the one-colon record
+// `:<old mode> <new mode> <old id> <new id> <status>`.
+func plainEntry(fields []string) (RawEntry, error) {
+	e := RawEntry{
+		OldMode:  fields[0],
+		NewMode:  fields[1],
+		Status:   fields[4][:1],
+		Unmerged: fields[4] == "U",
+	}
+	var err error
+	if e.OldID, err = rawID(fields[2]); err != nil {
+		return e, err
+	}
+	e.NewID, err = rawID(fields[3])
+	return e, err
+}
+
+// combinedEntry reads the record Git prints for an unmerged path compared
+// with the working tree: `::<mode>… <id>… <null id> <status letters>`, one
+// mode and one id per conflicting stage, then the working tree's mode, a
+// null id in place of its content's id, and one status letter per stage.
+func combinedEntry(colons int, fields []string) (RawEntry, error) {
+	e := RawEntry{Status: "U", Unmerged: true, NewMode: fields[colons]}
+	for k := range colons {
+		id, err := rawID(fields[colons+1+k])
+		if err != nil {
+			return e, err
+		}
+		e.Stages = append(e.Stages, Stage{Mode: fields[k], ID: id})
+	}
+	// The old side shown is "ours", which the working-tree file is compared
+	// with.
+	e.OldMode, e.OldID = e.Stages[0].Mode, e.Stages[0].ID
+	return e, nil
+}
+
 // isStatus reports whether s is a raw status letter, optionally followed by
 // a similarity score as R100 is.
 func isStatus(s string) bool {
 	return s != "" && strings.ContainsAny(s[:1], "ACDMRTU") && strings.Trim(s[1:], "0123456789") == ""
+}
+
+// isCombinedStatus reports whether s is exactly n raw status letters.
+func isCombinedStatus(s string, n int) bool {
+	return len(s) == n && strings.Trim(s, "ACDMRTU") == ""
 }
 
 // rawID validates an object id from a raw entry; the all-zero id of a
@@ -209,8 +269,29 @@ func cstring(b []byte, i int) (string, int, error) {
 	return string(b[i : i+end]), i + end + 1, nil
 }
 
+// patchStarts are the lines a patch begins with, and the `* Unmerged path`
+// note that stands in for one. No line inside a patch or a hunk starts with
+// any of them.
+var patchStarts = [][]byte{[]byte("\ndiff --git "), []byte("\ndiff --cc "), []byte("\ndiff --combined "), []byte("\n* Unmerged path ")}
+
+var unmergedNote = []byte("* Unmerged path ")
+
+// nextPatch returns the offset of the first line of b, after its first, that
+// starts a patch or an unmerged note, or len(b) when none does.
+func nextPatch(b []byte) int {
+	best := len(b)
+	for _, start := range patchStarts {
+		if i := bytes.Index(b, start); i >= 0 && i+1 < best {
+			best = i + 1
+		}
+	}
+	return best
+}
+
 // Parse parses `git diff --patch-with-raw -z` output into files, one per raw
-// entry, each checked against its patch. Empty output yields an empty slice.
+// entry, each checked against its patch. A path with unresolved conflict
+// markers has no patch: it becomes a file with status unmerged and no hunks.
+// Empty output yields an empty slice.
 func Parse(out []byte) ([]File, error) {
 	raw, patch, err := SplitRaw(out)
 	if err != nil {
@@ -223,27 +304,75 @@ func Parse(out []byte) ([]File, error) {
 		}
 		return files, nil
 	}
-	lines := splitLines(patch)
 	start := 0
 	for i := range raw {
-		if start >= len(lines) || !strings.HasPrefix(lines[start], "diff --git ") {
-			return nil, fmt.Errorf("no patch for raw entry %q", raw[i].Path)
-		}
-		end := start + 1
-		for end < len(lines) && !strings.HasPrefix(lines[end], "diff --git ") {
-			end++
-		}
-		f, err := parseFile(&raw[i], lines[start:end])
+		end := nextPatch(patch[start:]) + start
+		f, err := parseBlock(&raw[i], patch[start:end])
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", raw[i].Path, err)
 		}
 		files = append(files, f)
 		start = end
 	}
-	if start != len(lines) {
-		return nil, fmt.Errorf("%d patches for %d raw entries", start+1, len(raw))
+	if start != len(patch) {
+		return nil, fmt.Errorf("patch text follows the patches of %d raw entries", len(raw))
 	}
 	return files, nil
+}
+
+// parseBlock turns one raw entry and the text that follows it, up to the
+// next patch or note, into a file.
+func parseBlock(e *RawEntry, block []byte) (File, error) {
+	if bytes.HasPrefix(block, unmergedNote) {
+		if !e.Unmerged {
+			return File{}, errors.New("an unmerged note for a path that isn't unmerged")
+		}
+		name := bytes.TrimSuffix(block[len(unmergedNote):], []byte("\n"))
+		if err := headerName(string(name), e.Path); err != nil {
+			return File{}, fmt.Errorf("unmerged note %q: %w", name, err)
+		}
+		return unmergedFile(e), nil
+	}
+	if e.Unmerged {
+		// Git prints no patch for an unmerged path. Should one follow anyway
+		// (a combined diff, which has two old sides), it isn't shown: the
+		// status says the path is unmerged.
+		return unmergedFile(e), nil
+	}
+	lines := splitLines(block)
+	if len(lines) == 0 || !strings.HasPrefix(lines[0], "diff --git ") {
+		return File{}, errors.New("no patch for raw entry")
+	}
+	return parseFile(e, lines)
+}
+
+// unmergedFile describes an unmerged path: its status says its content is
+// unresolved, and it has no hunks.
+func unmergedFile(e *RawEntry) File {
+	return File{
+		Path:    e.Path,
+		OldPath: e.Path,
+		Status:  StatusUnmerged,
+		OldMode: e.OldMode,
+		NewMode: e.NewMode,
+		OldID:   e.OldID,
+		Kind:    kindOf(e),
+	}
+}
+
+// ParsePatch parses one file's patch, from its `diff --git` line to its
+// last, checking it against e. GitSource uses it for a patch it asks Git
+// for apart from a view's raw entries.
+func ParsePatch(patch []byte, e RawEntry) (File, error) {
+	lines := splitLines(patch)
+	if len(lines) == 0 || !strings.HasPrefix(lines[0], "diff --git ") {
+		return File{}, errors.New("no patch")
+	}
+	f, err := parseFile(&e, lines)
+	if err != nil {
+		return f, fmt.Errorf("%s: %w", e.Path, err)
+	}
+	return f, nil
 }
 
 // splitLines splits patch text into lines without their newlines.
@@ -361,7 +490,9 @@ func statusName(s string) string {
 		return StatusDeleted
 	case "R":
 		return StatusRenamed
-	default: // M, T (type change), U (unmerged)
+	case "U":
+		return StatusUnmerged
+	default: // M, T (type change)
 		return StatusModified
 	}
 }
@@ -494,21 +625,19 @@ func headerName(s, want string) error {
 // checkIndex verifies the `index <old>..<new>` line against the raw entry's
 // ids: an id the raw entry names must be the one the index line names. A raw
 // entry without an id (a missing side, or working-tree content, which isn't
-// in the object store) leaves the line unchecked. Shorter ids are
-// abbreviations Git prints elsewhere and can't be compared.
+// in the object store) leaves the line unchecked. A shorter id is an
+// abbreviation Git prints elsewhere and can't be compared; one as long as
+// the entry's must be the entry's.
 func checkIndex(line string, e *RawEntry) error {
 	ids, _, _ := strings.Cut(strings.TrimPrefix(line, "index "), " ")
 	old, new, ok := strings.Cut(ids, "..")
 	if !ok {
 		return errors.New("malformed index line")
 	}
-	if len(old) < 40 || len(new) < 40 {
-		return nil
-	}
-	if e.OldID != "" && old != e.OldID {
+	if e.OldID != "" && len(old) == len(e.OldID) && old != e.OldID {
 		return fmt.Errorf("index line names %s, the raw entry %s", old, e.OldID)
 	}
-	if e.NewID != "" && new != e.NewID {
+	if e.NewID != "" && len(new) == len(e.NewID) && new != e.NewID {
 		return fmt.Errorf("index line names %s, the raw entry %s", new, e.NewID)
 	}
 	return nil
