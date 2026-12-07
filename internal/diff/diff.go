@@ -349,26 +349,17 @@ func parseBlock(e *RawEntry, text []byte) (File, int, error) {
 }
 
 // unmergedNoteEnd verifies that text starts with the unmerged entry's note
-// and returns its length. The note is the path as the plain bytes or
-// C-quoted, then a newline. It is matched as a whole: a name holding a line
-// shaped like another note or a patch header is still only part of the
-// name, so searching for the next such line would split the note.
+// and returns its length. The note is exactly `* Unmerged path `, the entry's
+// path as Git prints it (never quoted, whatever characters it holds) and a
+// newline. It is matched as a whole: a name holding a line shaped like
+// another note or a patch header is still only part of the name, so
+// searching for the next such line would split the note.
 func unmergedNoteEnd(e *RawEntry, text []byte) (int, error) {
-	// A plain name can hold newlines, so the note is matched up to its
-	// own newline. A quoted name has none, so its note is one line.
 	note := append(append([]byte(unmergedNote), e.Path...), '\n')
 	if bytes.HasPrefix(text, note) {
 		return len(note), nil
 	}
-	if !bytes.HasPrefix(text, unmergedNote) {
-		return 0, errors.New("no unmerged note for a plain unmerged entry")
-	}
-	line, _, _ := bytes.Cut(text, []byte("\n"))
-	name := bytes.TrimSuffix(line, unmergedNote)
-	if err := headerName(string(name), e.Path); err != nil {
-		return 0, fmt.Errorf("unmerged note %q: %w", name, err)
-	}
-	return len(line) + 1, nil
+	return 0, errors.New("no unmerged note for this entry: one naming another path, or none")
 }
 
 // unmergedFile describes an unmerged path: its status says its content is

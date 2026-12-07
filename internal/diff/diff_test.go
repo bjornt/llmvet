@@ -764,3 +764,25 @@ func TestParse_UnmergedNoteHostileName(t *testing.T) {
 		}
 	}
 }
+
+// TestParse_RejectsForeignUnmergedNote: a plain unmerged entry is followed by
+// exactly its own note. The note of another path is an error, also for an
+// entry whose name is shaped like a note, and so is no note at all.
+func TestParse_RejectsForeignUnmergedNote(t *testing.T) {
+	id := strings.Repeat("a", 40)
+	entry := ":100644 100644 " + id + " " + id + " U\x00"
+	sep := "\x00" // the empty record between the raw entries and the notes
+	if files, err := Parse([]byte(entry + "X\x00" + sep + "* Unmerged path X\n")); err != nil || len(files) != 1 || files[0].Status != StatusUnmerged {
+		t.Errorf("an entry followed by its own note: files = %+v, %v", files, err)
+	}
+	for _, bad := range []string{
+		entry + "X\x00" + sep + "* Unmerged path Y\n",
+		entry + "X\x00" + sep,
+		entry + "* Unmerged path Y\x00" + sep + "* Unmerged path Y\n",
+		entry + "* Unmerged path Y\x00" + sep + "* Unmerged path Y extra\n",
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("Parse accepted %q", bad)
+		}
+	}
+}
