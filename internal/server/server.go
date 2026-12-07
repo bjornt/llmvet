@@ -10,15 +10,16 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"llmvet/internal/diff"
+	"llmvet/internal/review"
 )
 
 // Action is what triggered the server to shut down.
@@ -48,26 +49,24 @@ type Result struct {
 	Comments []Comment
 }
 
-// DiffFn produces the diff to render. Injected so tests don't need a real
-// git repo; production wiring passes diff.Run.
-type DiffFn func(staged bool) (*diff.Diff, error)
-
 // Server owns the HTTP listener and the shutdown plumbing.
 type Server struct {
-	diff   DiffFn
+	source review.Source
 	assets fs.FS
 
 	httpServer *http.Server
 	listener   net.Listener
-
-	resultCh chan Result
-	once     sync.Once
+	listenIP   string // the address Listen bound, "" before then
+	port       string // the port Listen bound
+	resultCh   chan Result
+	once       sync.Once
 }
 
-// New constructs a Server but does not bind a socket yet — call Listen.
-func New(diffFn DiffFn, assets fs.FS) *Server {
+// New constructs a Server but does not bind a socket yet — call Listen. The
+// source provides the diffs; production wiring passes a review.GitSource.
+func New(source review.Source, assets fs.FS) *Server {
 	s := &Server{
-		diff:     diffFn,
+		source:   source,
 		assets:   assets,
 		resultCh: make(chan Result, 1),
 	}
@@ -76,13 +75,20 @@ func New(diffFn DiffFn, assets fs.FS) *Server {
 }
 
 // Listen binds a TCP socket on addr. Use ":0" or "127.0.0.1:0" for a random
-// free port; query the assigned port via Addr afterwards.
+// free port; query the assigned port via Addr afterwards. Until Listen has
+// succeeded, every request is refused: there is no host to check against.
 func (s *Server) Listen(addr string) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
 	s.listener = ln
+	host, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	s.listenIP, s.port = host, port
 	return nil
 }
 
@@ -129,7 +135,47 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/submit", s.handleSubmit)
 	mux.HandleFunc("/api/approve", s.handleApprove)
 	mux.Handle("/", http.FileServer(http.FS(s.assets)))
-	return mux
+	// Every request, assets included, must target this server from its own
+	// page: a request forged by another web page in the reviewer's browser
+	// (DNS rebinding, a cross-site approval) is refused before it is routed.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.fromOwnPage(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// fromOwnPage reports whether a request names this server's own loopback
+// address and, when a browser sent an Origin, comes from the page it serves.
+func (s *Server) fromOwnPage(r *http.Request) bool {
+	host, port, err := net.SplitHostPort(r.Host)
+	if err != nil || port != s.port {
+		return false
+	}
+	if !loopbackName(host) && (s.listenIP == "" || unspecifiedIP(s.listenIP) || !strings.EqualFold(host, s.listenIP)) {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
+		return false
+	}
+	return true
+}
+
+// loopbackName reports whether host names the local machine as a browser
+// would type it: 127.0.0.1, localhost or [::1].
+func loopbackName(host string) bool {
+	switch strings.ToLower(strings.Trim(host, "[]")) {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	}
+	return false
+}
+
+// unspecifiedIP reports whether an address binds every interface.
+func unspecifiedIP(host string) bool {
+	return host == "" || host == "0.0.0.0" || host == "::"
 }
 
 // signal records the first result produced by any handler. Subsequent calls
@@ -139,6 +185,17 @@ func (s *Server) signal(r Result) {
 	s.once.Do(func() { s.resultCh <- r })
 }
 
+// interimDiff is the JSON the current frontend reads from /api/diff.
+// Interim, deleted in phase 2 with /api/diff itself: the UI API returns a
+// ViewDiff then.
+type interimDiff struct {
+	Staged    bool        `json:"staged"`
+	Files     []diff.File `json:"files"`
+	Untracked []string    `json:"untracked,omitempty"`
+}
+
+// handleDiff answers GET /api/diff?staged= with the staged or unstaged view.
+// Interim mapping, deleted in phase 2: views are addressed by name then.
 func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -149,18 +206,46 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid staged parameter", http.StatusBadRequest)
 		return
 	}
-	d, err := s.diff(staged)
+	view := review.View{Kind: review.ViewUnstaged}
+	if staged {
+		view.Kind = review.ViewStaged
+	}
+	vd, err := s.source.Diff(r.Context(), view, review.DiffOptions{Context: review.DefaultContext})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if vd.TooLarge {
+		http.Error(w, "diff too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(d); err != nil {
+	if err := json.NewEncoder(w).Encode(toInterim(vd, staged)); err != nil {
 		// Response is already partially flushed; nothing useful to do.
 		return
 	}
 }
 
+// toInterim maps a view's files to the shape the current frontend reads.
+// Files the frontend can't render (binary, special, nested or too large) get
+// its binary placeholder.
+func toInterim(vd *review.ViewDiff, staged bool) interimDiff {
+	out := interimDiff{Staged: staged, Files: make([]diff.File, 0, len(vd.Files))}
+	for _, f := range vd.Files {
+		switch f.Kind {
+		case diff.KindBinary, diff.KindSpecial, diff.KindNested, diff.KindTooLarge:
+			f.Binary = true
+		}
+		if f.Untracked {
+			out.Untracked = append(out.Untracked, f.Path)
+		}
+		out.Files = append(out.Files, f)
+	}
+	return out
+}
+
+// handleSubmit records the review's comments and ends the review. Only a
+// POST changes state; nothing here can be triggered by a cross-site GET.
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -177,18 +262,15 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	s.signal(Result{Action: ActionSubmit, Comments: body.Comments})
 }
 
+// handleApprove ends the review without comments. Only a POST approves; a
+// GET never changes state.
 func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodPost:
-		w.WriteHeader(http.StatusOK)
-		s.signal(Result{Action: ActionApprove})
-	case http.MethodGet:
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, approvedHTML)
-		s.signal(Result{Action: ActionApprove})
-	default:
+	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
 	}
+	w.WriteHeader(http.StatusOK)
+	s.signal(Result{Action: ActionApprove})
 }
 
 // parseBool accepts "" (false), "true", "false", "1", "0".
@@ -198,26 +280,3 @@ func parseBool(s string) (bool, error) {
 	}
 	return strconv.ParseBool(s)
 }
-
-const approvedHTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>llmvet — approved</title>
-<style>
-  body { font-family: system-ui, sans-serif; display: grid; place-items: center;
-         min-height: 100vh; margin: 0; background: #f7f7f8; color: #222; }
-  .card { padding: 2rem 3rem; background: white; border-radius: 8px;
-          box-shadow: 0 1px 4px rgba(0,0,0,0.08); text-align: center; }
-  h1 { margin: 0 0 0.5rem; font-size: 1.4rem; }
-  p { margin: 0; color: #555; }
-</style>
-</head>
-<body>
-<div class="card">
-  <h1>Approved</h1>
-  <p>You can close this tab.</p>
-</div>
-</body>
-</html>
-`

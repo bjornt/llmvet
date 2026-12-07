@@ -29,7 +29,7 @@ import (
 
 	"llmvet/internal/assets"
 	"llmvet/internal/browser"
-	"llmvet/internal/diff"
+	"llmvet/internal/review"
 	"llmvet/internal/server"
 )
 
@@ -257,7 +257,14 @@ func (s *mcpServer) startReview(parentCtx context.Context) toolCallResult {
 	}
 	s.mu.Unlock()
 
-	srv := server.New(diff.Run, assets.FS())
+	src, err := review.OpenGitSource(parentCtx, review.Scope{})
+	if err != nil {
+		return toolCallResult{
+			Content: []contentBlock{{Type: "text", Text: fmt.Sprintf("Failed to open the repository: %v", err)}},
+			IsError: true,
+		}
+	}
+	srv := server.New(src, assets.FS())
 	addr := net.JoinHostPort("127.0.0.1", "0")
 	if err := srv.Listen(addr); err != nil {
 		return toolCallResult{
@@ -273,6 +280,7 @@ func (s *mcpServer) startReview(parentCtx context.Context) toolCallResult {
 	serveCtx, cancel := context.WithCancel(parentCtx)
 	resultCh := make(chan server.Result, 1)
 	go func() {
+		defer src.Close()
 		resultCh <- srv.Serve(serveCtx)
 	}()
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,118 +14,194 @@ import (
 	"time"
 
 	"llmvet/internal/diff"
+	"llmvet/internal/review"
 )
 
 // fakeAssets is a minimal embedded-FS stand-in: an index.html so "/" works in
 // the SPA route, plus a second file we can request by name.
 func fakeAssets() fstest.MapFS {
 	return fstest.MapFS{
-		"index.html":     {Data: []byte("<!doctype html><title>spa</title>")},
-		"static/app.js":  {Data: []byte("console.log('hi');")},
+		"index.html":    {Data: []byte("<!doctype html><title>spa</title>")},
+		"static/app.js": {Data: []byte("console.log('hi');")},
 	}
 }
 
-func okDiff(staged bool) (*diff.Diff, error) {
-	return &diff.Diff{Staged: staged, Files: []diff.File{}}, nil
+// fakeSource is a Source whose Diff calls diffFn, for tests that need no
+// repository.
+type fakeSource struct {
+	diffFn func(v review.View, opts review.DiffOptions) (*review.ViewDiff, error)
 }
 
-func errDiff(staged bool) (*diff.Diff, error) {
-	return nil, errors.New("git failed")
+func (f *fakeSource) Stack(context.Context) (*review.Stack, error) {
+	return nil, errors.New("not used")
 }
 
-func newTestServer(t *testing.T, fn DiffFn) *Server {
+func (f *fakeSource) History(context.Context, string, int) ([]review.Commit, bool, error) {
+	return nil, false, errors.New("not used")
+}
+
+func (f *fakeSource) Diff(_ context.Context, v review.View, opts review.DiffOptions) (*review.ViewDiff, error) {
+	return f.diffFn(v, opts)
+}
+
+func (f *fakeSource) Blobs(context.Context, []string) (map[string][]byte, error) {
+	return nil, errors.New("not used")
+}
+
+func okSource() review.Source {
+	return &fakeSource{diffFn: func(v review.View, _ review.DiffOptions) (*review.ViewDiff, error) {
+		return &review.ViewDiff{View: v, Files: []diff.File{}}, nil
+	}}
+}
+
+// newTestServer builds a server with fn and binds it, as production does:
+// the Host and Origin checks need the bound address.
+func newTestServer(t *testing.T, src review.Source) *Server {
 	t.Helper()
-	if fn == nil {
-		fn = okDiff
+	srv := New(src, fakeAssets())
+	if err := srv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatalf("Listen: %v", err)
 	}
-	return New(fn, fakeAssets())
+	return srv
+}
+
+// do sends a request as the server's own page would: addressed to the bound
+// address. Headers override that to forge other origins and hosts.
+func do(srv *Server, method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, target, reader).WithContext(context.Background())
+	req.Host = srv.Addr()
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
 }
 
 func TestHandleDiff_DefaultsToUnstaged(t *testing.T) {
-	srv := newTestServer(t, nil)
+	var got review.View
+	src := &fakeSource{diffFn: func(v review.View, _ review.DiffOptions) (*review.ViewDiff, error) {
+		got = v
+		return &review.ViewDiff{View: v, Files: []diff.File{}}, nil
+	}}
+	srv := newTestServer(t, src)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/diff", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-
+	rec := do(srv, http.MethodGet, "/api/diff", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if got := rec.Header().Get("Content-Type"); got != "application/json" {
-		t.Errorf("content-type = %q, want application/json", got)
+	if got.Kind != review.ViewUnstaged {
+		t.Errorf("view = %q, want unstaged (no query param means unstaged)", got.Kind)
 	}
-	var body diff.Diff
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode: %v", err)
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("content-type = %q, want application/json", ct)
 	}
-	if body.Staged {
-		t.Errorf("staged = true, want false (no query param means unstaged)")
+	if !strings.Contains(rec.Body.String(), `"staged":false`) || !strings.Contains(rec.Body.String(), `"files":[]`) {
+		t.Errorf("body = %s, want the JSON shape the frontend reads", rec.Body)
 	}
 }
 
 func TestHandleDiff_StagedTrue(t *testing.T) {
-	var got bool
-	srv := newTestServer(t, func(staged bool) (*diff.Diff, error) {
-		got = staged
-		return &diff.Diff{Staged: staged}, nil
-	})
+	var got review.View
+	src := &fakeSource{diffFn: func(v review.View, _ review.DiffOptions) (*review.ViewDiff, error) {
+		got = v
+		return &review.ViewDiff{View: v, Files: []diff.File{}}, nil
+	}}
+	srv := newTestServer(t, src)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/diff?staged=true", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-
+	rec := do(srv, http.MethodGet, "/api/diff?staged=true", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if !got {
-		t.Errorf("DiffFn called with staged=false, want true")
+	if got.Kind != review.ViewStaged {
+		t.Errorf("view = %q, want staged", got.Kind)
+	}
+	if !strings.Contains(rec.Body.String(), `"staged":true`) {
+		t.Errorf("body = %s, want staged true", rec.Body)
 	}
 }
 
-func TestHandleDiff_InvalidStaged(t *testing.T) {
-	srv := newTestServer(t, nil)
+// TestHandleDiff_MapsKindsToFrontendShape covers the interim mapping: the
+// untracked list names the untracked files, and files the frontend can't
+// render get its binary placeholder.
+func TestHandleDiff_MapsKindsToFrontendShape(t *testing.T) {
+	src := &fakeSource{diffFn: func(v review.View, _ review.DiffOptions) (*review.ViewDiff, error) {
+		return &review.ViewDiff{View: v, Files: []diff.File{
+			{Path: "a.txt", OldPath: "a.txt", Status: diff.StatusModified, Kind: diff.KindText},
+			{Path: "pipe", OldPath: "pipe", Status: diff.StatusAdded, Kind: diff.KindSpecial, Untracked: true},
+			{Path: "new.txt", OldPath: "new.txt", Status: diff.StatusAdded, Kind: diff.KindText, Untracked: true},
+		}}, nil
+	}}
+	srv := newTestServer(t, src)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/diff?staged=maybe", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400", rec.Code)
+	var body interimDiff
+	rec := do(srv, http.MethodGet, "/api/diff", "", nil)
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body, err)
+	}
+	if len(body.Files) != 3 || body.Files[0].Binary || !body.Files[1].Binary || body.Files[2].Binary {
+		t.Errorf("files = %+v; want only the special file behind the binary placeholder", body.Files)
+	}
+	if strings.Join(body.Untracked, ",") != "pipe,new.txt" {
+		t.Errorf("untracked = %v", body.Untracked)
 	}
 }
 
-func TestHandleDiff_UnderlyingError(t *testing.T) {
-	srv := newTestServer(t, errDiff)
-
-	req := httptest.NewRequest(http.MethodGet, "/api/diff", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("status = %d, want 500", rec.Code)
+// TestInterimJSONShape locks the field names the current frontend reads from
+// /api/diff, and that the fields it doesn't read are omitted when empty.
+func TestInterimJSONShape(t *testing.T) {
+	src := &fakeSource{diffFn: func(v review.View, _ review.DiffOptions) (*review.ViewDiff, error) {
+		return &review.ViewDiff{View: v, Files: []diff.File{{
+			Path: "src/foo.ts", OldPath: "src/foo.ts", Status: "modified", Kind: diff.KindText,
+			Hunks: []diff.Hunk{{
+				OldStart: 12, OldLines: 6,
+				NewStart: 12, NewLines: 8,
+				Lines: []diff.Line{
+					{Type: "context", Old: new(12), New: new(12), Content: "..."},
+					{Type: "delete", Old: new(13), Content: "..."},
+					{Type: "insert", New: new(13), Content: "..."},
+				},
+			}},
+		}}}, nil
+	}}
+	srv := newTestServer(t, src)
+	rec := do(srv, http.MethodGet, "/api/diff", "", nil)
+	want := `{"staged":false,"files":[{"path":"src/foo.ts","old_path":"src/foo.ts","status":"modified","kind":"text","hunks":[{"old_start":12,"old_lines":6,"new_start":12,"new_lines":8,"lines":[{"type":"context","old":12,"new":12,"content":"..."},{"type":"delete","old":13,"new":null,"content":"..."},{"type":"insert","old":null,"new":13,"content":"..."}]}]}]}`
+	if got := strings.TrimSpace(rec.Body.String()); got != want {
+		t.Errorf("JSON shape mismatch\ngot:  %s\nwant: %s", got, want)
 	}
 }
 
-func TestHandleDiff_WrongMethod(t *testing.T) {
-	srv := newTestServer(t, nil)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/diff", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Errorf("status = %d, want 405", rec.Code)
+func TestHandleDiff_Errors(t *testing.T) {
+	srv := newTestServer(t, &fakeSource{diffFn: func(review.View, review.DiffOptions) (*review.ViewDiff, error) {
+		return nil, errors.New("git failed")
+	}})
+	if rec := do(srv, http.MethodGet, "/api/diff", "", nil); rec.Code != http.StatusInternalServerError {
+		t.Errorf("a failing source: status = %d, want 500", rec.Code)
+	}
+	if rec := do(srv, http.MethodGet, "/api/diff?staged=maybe", "", nil); rec.Code != http.StatusBadRequest {
+		t.Errorf("invalid staged parameter: status = %d, want 400", rec.Code)
+	}
+	if rec := do(srv, http.MethodPost, "/api/diff", "", nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST: status = %d, want 405", rec.Code)
+	}
+	srv = newTestServer(t, &fakeSource{diffFn: func(v review.View, _ review.DiffOptions) (*review.ViewDiff, error) {
+		return &review.ViewDiff{View: v, TooLarge: true}, nil
+	}})
+	if rec := do(srv, http.MethodGet, "/api/diff", "", nil); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("an oversized view: status = %d, want 413", rec.Code)
 	}
 }
 
 func TestHandleSubmit_RecordsCommentsAndSignals(t *testing.T) {
-	srv := newTestServer(t, nil)
+	srv := newTestServer(t, okSource())
 
 	body := `{"comments":[{"file":"a.go","line":3,"side":"new","body":"why?"}]}`
-	req := httptest.NewRequest(http.MethodPost, "/api/submit", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-
+	rec := do(srv, http.MethodPost, "/api/submit", body, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -143,12 +220,9 @@ func TestHandleSubmit_RecordsCommentsAndSignals(t *testing.T) {
 }
 
 func TestHandleSubmit_BadJSON(t *testing.T) {
-	srv := newTestServer(t, nil)
+	srv := newTestServer(t, okSource())
 
-	req := httptest.NewRequest(http.MethodPost, "/api/submit", strings.NewReader("not json"))
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-
+	rec := do(srv, http.MethodPost, "/api/submit", "not json", nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", rec.Code)
 	}
@@ -160,25 +234,17 @@ func TestHandleSubmit_BadJSON(t *testing.T) {
 }
 
 func TestHandleSubmit_WrongMethod(t *testing.T) {
-	srv := newTestServer(t, nil)
+	srv := newTestServer(t, okSource())
 
-	req := httptest.NewRequest(http.MethodGet, "/api/submit", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusMethodNotAllowed {
+	if rec := do(srv, http.MethodGet, "/api/submit", "", nil); rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status = %d, want 405", rec.Code)
 	}
 }
 
 func TestHandleApprove_POST(t *testing.T) {
-	srv := newTestServer(t, nil)
+	srv := newTestServer(t, okSource())
 
-	req := httptest.NewRequest(http.MethodPost, "/api/approve", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
+	if rec := do(srv, http.MethodPost, "/api/approve", "", nil); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	got := <-srv.resultCh
@@ -190,31 +256,108 @@ func TestHandleApprove_POST(t *testing.T) {
 	}
 }
 
-func TestHandleApprove_GETReturnsHTML(t *testing.T) {
-	srv := newTestServer(t, nil)
+// TestHandleApprove_GetNeverApproves: a GET can't change state, so no web
+// page can approve a review through a plain link or image.
+func TestHandleApprove_GetNeverApproves(t *testing.T) {
+	srv := newTestServer(t, okSource())
 
-	req := httptest.NewRequest(http.MethodGet, "/api/approve", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	rec := do(srv, http.MethodGet, "/api/approve", "", nil)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET approve: status = %d, want 405", rec.Code)
+	}
+	select {
+	case got := <-srv.resultCh:
+		t.Fatalf("GET approve signalled %+v", got)
+	default:
+	}
+}
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
-		t.Errorf("content-type = %q, want text/html", ct)
-	}
-	if !strings.Contains(rec.Body.String(), "Approved") {
-		t.Errorf("body missing 'Approved' message: %q", rec.Body.String())
-	}
+// TestHostAndOrigin: a request must name the server's own loopback address,
+// and a browser's Origin, when sent, must be the page's own.
+func TestHostAndOrigin(t *testing.T) {
+	srv := newTestServer(t, okSource())
+	addr := srv.Addr() // 127.0.0.1:<port>
+	_, port, _ := net.SplitHostPort(addr)
 
-	got := <-srv.resultCh
-	if got.Action != ActionApprove {
-		t.Errorf("action = %v, want approve", got.Action)
+	cases := []struct {
+		name   string
+		method string
+		target string
+		host   string
+		origin string
+		want   int
+	}{
+		{"own address, no Origin (a same-origin GET)", http.MethodGet, "/api/diff", addr, "", http.StatusOK},
+		{"own address, same Origin (a same-origin POST)", http.MethodPost, "/api/approve", addr, "http://" + addr, http.StatusOK},
+		{"localhost alias", http.MethodGet, "/", "localhost:" + port, "", http.StatusOK},
+		{"another port", http.MethodGet, "/api/diff", "127.0.0.1:1", "", http.StatusForbidden},
+		{"rebound name (DNS rebinding)", http.MethodGet, "/api/diff", "evil.example:" + port, "", http.StatusForbidden},
+		{"cross-origin approval", http.MethodPost, "/api/approve", addr, "http://evil.example", http.StatusForbidden},
+		{"cross-origin read", http.MethodGet, "/api/diff", addr, "http://evil.example", http.StatusForbidden},
+		{"opaque origin", http.MethodPost, "/api/approve", addr, "null", http.StatusForbidden},
+		{"https origin on an http server", http.MethodGet, "/api/diff", addr, "https://" + addr, http.StatusForbidden},
+		{"no port", http.MethodGet, "/api/diff", "127.0.0.1", "", http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.target, nil)
+			req.Host = tc.host
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Errorf("status = %d, want %d", rec.Code, tc.want)
+			}
+		})
+	}
+	select {
+	case got := <-srv.resultCh:
+		if got.Action != ActionApprove {
+			t.Errorf("action = %v, want approve from the one allowed POST", got.Action)
+		}
+	default:
+		t.Error("the allowed same-origin approval didn't signal")
+	}
+}
+
+// TestHost_BoundAddressIsAccepted: a server bound to one address explicitly
+// accepts that address too, and no other.
+func TestHost_BoundAddressIsAccepted(t *testing.T) {
+	srv := New(okSource(), fakeAssets())
+	if err := srv.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]int{
+		srv.Addr():              http.StatusOK,
+		"localhost:" + srv.port: http.StatusOK,
+		"[::1]:" + srv.port:     http.StatusOK,
+		"127.0.0.2:" + srv.port: http.StatusForbidden,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/diff", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("Host %q: status = %d, want %d", host, rec.Code, want)
+		}
+	}
+}
+
+func TestServeSPA(t *testing.T) {
+	srv := newTestServer(t, okSource())
+
+	for target, want := range map[string]string{"/": "spa", "/static/app.js": "console.log"} {
+		rec := do(srv, http.MethodGet, target, "", nil)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("GET %s: status %d, body %q", target, rec.Code, rec.Body)
+		}
 	}
 }
 
 func TestSignal_OnlyFirstWins(t *testing.T) {
-	srv := newTestServer(t, nil)
+	srv := newTestServer(t, okSource())
 
 	srv.signal(Result{Action: ActionApprove})
 	srv.signal(Result{Action: ActionSubmit, Comments: []Comment{{File: "x"}}})
@@ -230,44 +373,10 @@ func TestSignal_OnlyFirstWins(t *testing.T) {
 	}
 }
 
-func TestServeSPA_RootServesIndex(t *testing.T) {
-	srv := newTestServer(t, nil)
-
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "spa") {
-		t.Errorf("body missing index.html content: %q", rec.Body.String())
-	}
-}
-
-func TestServeSPA_StaticAsset(t *testing.T) {
-	srv := newTestServer(t, nil)
-
-	req := httptest.NewRequest(http.MethodGet, "/static/app.js", nil)
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "console.log") {
-		t.Errorf("body = %q, want JS content", rec.Body.String())
-	}
-}
-
 // TestServe_ApproveTriggersShutdown covers the full Listen/Serve lifecycle
-// end-to-end: bind a real socket, fire a request, and confirm Serve returns
-// the expected Result.
+// end-to-end: a real browser-like POST, and Serve returns the Result.
 func TestServe_ApproveTriggersShutdown(t *testing.T) {
-	srv := New(okDiff, fakeAssets())
-	if err := srv.Listen("127.0.0.1:0"); err != nil {
-		t.Fatalf("Listen: %v", err)
-	}
+	srv := newTestServer(t, okSource())
 
 	resultCh := make(chan Result, 1)
 	go func() { resultCh <- srv.Serve(context.Background()) }()
@@ -276,8 +385,10 @@ func TestServe_ApproveTriggersShutdown(t *testing.T) {
 	url := srv.URL() + "api/approve"
 	var resp *http.Response
 	var err error
-	for i := 0; i < 20; i++ {
-		resp, err = http.Post(url, "application/json", nil)
+	for range 20 {
+		req, _ := http.NewRequest(http.MethodPost, url, nil)
+		req.Header.Set("Origin", srv.URL()[:len(srv.URL())-1])
+		resp, err = http.DefaultClient.Do(req)
 		if err == nil {
 			break
 		}
@@ -288,6 +399,9 @@ func TestServe_ApproveTriggersShutdown(t *testing.T) {
 	}
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status = %d, want 200: a same-origin approval must pass", resp.StatusCode)
+	}
 
 	select {
 	case got := <-resultCh:
@@ -300,10 +414,7 @@ func TestServe_ApproveTriggersShutdown(t *testing.T) {
 }
 
 func TestServe_ContextCancelAborts(t *testing.T) {
-	srv := New(okDiff, fakeAssets())
-	if err := srv.Listen("127.0.0.1:0"); err != nil {
-		t.Fatalf("Listen: %v", err)
-	}
+	srv := newTestServer(t, okSource())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	resultCh := make(chan Result, 1)

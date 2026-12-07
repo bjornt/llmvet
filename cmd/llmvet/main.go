@@ -12,8 +12,8 @@ import (
 
 	"llmvet/internal/assets"
 	"llmvet/internal/browser"
-	"llmvet/internal/diff"
 	"llmvet/internal/mcp"
+	"llmvet/internal/review"
 	"llmvet/internal/server"
 )
 
@@ -46,7 +46,13 @@ func main() {
 }
 
 func run(host string, port int, noOpen bool) int {
-	srv := server.New(diff.Run, assets.FS())
+	src, err := review.OpenGitSource(context.Background(), review.Scope{})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "llmvet: %v\n", err)
+		return 1
+	}
+	defer src.Close()
+	srv := server.New(src, assets.FS())
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	if err := srv.Listen(addr); err != nil {
 		fmt.Fprintf(os.Stderr, "llmvet: bind %s: %v\n", addr, err)

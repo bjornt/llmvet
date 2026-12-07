@@ -348,8 +348,8 @@ func TestParseRecordsModesAndIDs(t *testing.T) {
 	}
 }
 
-// TestParseEmptyReturnsNonNil guards the JSON contract: callers should always
-// see `"files": []` rather than `"files": null`.
+// TestParseEmptyReturnsNonNil: callers always get an empty slice, never nil,
+// so the JSON they send holds `"files": []`.
 func TestParseEmptyReturnsNonNil(t *testing.T) {
 	files, err := Parse(nil)
 	if err != nil {
@@ -357,38 +357,6 @@ func TestParseEmptyReturnsNonNil(t *testing.T) {
 	}
 	if files == nil {
 		t.Fatal(`Parse(nil) returned nil; want non-nil empty slice`)
-	}
-	b, _ := json.Marshal(Diff{Files: files})
-	if got, want := string(b), `{"staged":false,"files":[]}`; got != want {
-		t.Errorf("JSON: got %s want %s", got, want)
-	}
-}
-
-// TestJSONShape locks the field names the frontend reads, and shows the new
-// ones as omitted when empty.
-func TestJSONShape(t *testing.T) {
-	d := Diff{
-		Staged: false,
-		Files: []File{{
-			Path: "src/foo.ts", OldPath: "src/foo.ts", Status: "modified", Kind: KindText,
-			Hunks: []Hunk{{
-				OldStart: 12, OldLines: 6,
-				NewStart: 12, NewLines: 8,
-				Lines: []Line{
-					{Type: "context", Old: ip(12), New: ip(12), Content: "..."},
-					{Type: "delete", Old: ip(13), Content: "..."},
-					{Type: "insert", New: ip(13), Content: "..."},
-				},
-			}},
-		}},
-	}
-	b, err := json.Marshal(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := `{"staged":false,"files":[{"path":"src/foo.ts","old_path":"src/foo.ts","status":"modified","kind":"text","hunks":[{"old_start":12,"old_lines":6,"new_start":12,"new_lines":8,"lines":[{"type":"context","old":12,"new":12,"content":"..."},{"type":"delete","old":13,"new":null,"content":"..."},{"type":"insert","old":null,"new":13,"content":"..."}]}]}]}`
-	if string(b) != want {
-		t.Errorf("JSON shape mismatch\ngot:  %s\nwant: %s", string(b), want)
 	}
 }
 
