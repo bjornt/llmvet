@@ -1,38 +1,70 @@
 package diff
 
 import (
+	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"llmvet/internal/git"
+	"llmvet/internal/gittest"
 )
 
 // ip returns a pointer to n. Test helper for nullable line-number fields.
 func ip(n int) *int { return &n }
 
+// diffOutput runs a real `git diff --patch-with-raw -z` in the repository.
+func diffOutput(t *testing.T, r *gittest.Repo, options, revisions []string) []byte {
+	t.Helper()
+	g, err := git.Open(context.Background(), r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := g.Diff(context.Background(), git.DefaultOutputCap, 3, append([]string{"--patch-with-raw", "-z"}, options...), revisions)
+	if err != nil {
+		t.Fatalf("git diff: %v", err)
+	}
+	return out
+}
+
+var staged = []string{"--cached"}
+
 func TestParse(t *testing.T) {
+	fillers := func(n int) string {
+		var b strings.Builder
+		for i := 1; i <= n; i++ {
+			b.WriteString(strings.Repeat("f", i) + "\n")
+		}
+		return b.String()
+	}
 	cases := []struct {
-		name    string
-		fixture string // file under testdata/, or "" for inline empty input
-		raw     string // overrides fixture when set
-		want    []File
+		name string
+		// build prepares the repository; it starts with nothing committed.
+		build    func(r *gittest.Repo)
+		options  []string
+		want     []File
+		wantKind string // Kind expected on every file when set
 	}{
 		{
 			name: "empty diff",
-			raw:  "",
+			build: func(r *gittest.Repo) {
+				r.Write("a.txt", "x\n")
+				r.Commit("init", "a.txt")
+			},
 			want: []File{},
 		},
 		{
-			name:    "modified file",
-			fixture: "modified.diff",
+			name: "modified file",
+			build: func(r *gittest.Repo) {
+				r.Write("src/foo.txt", "line one\nold second\nline three\n")
+				r.Commit("init", "src/foo.txt")
+				r.Write("src/foo.txt", "line one\nnew second\nline three\n")
+			},
 			want: []File{{
-				Path:    "src/foo.txt",
-				OldPath: "src/foo.txt",
-				Status:  StatusModified,
+				Path: "src/foo.txt", OldPath: "src/foo.txt", Status: StatusModified, Kind: KindText,
 				Hunks: []Hunk{{
-					OldStart: 1, OldLines: 3,
-					NewStart: 1, NewLines: 3,
+					OldStart: 1, OldLines: 3, NewStart: 1, NewLines: 3,
 					Lines: []Line{
 						{Type: "context", Old: ip(1), New: ip(1), Content: "line one"},
 						{Type: "delete", Old: ip(2), Content: "old second"},
@@ -44,14 +76,18 @@ func TestParse(t *testing.T) {
 		},
 		{
 			name:    "added file",
-			fixture: "added.diff",
+			options: staged,
+			build: func(r *gittest.Repo) {
+				r.Write("tracked.txt", "x\n")
+				r.Commit("init", "tracked.txt")
+				r.Write("new.txt", "hello\nworld\n")
+				r.Add("new.txt")
+			},
 			want: []File{{
-				Path:    "new.txt",
-				OldPath: "new.txt",
-				Status:  StatusAdded,
+				Path: "new.txt", OldPath: "new.txt", Status: StatusAdded, Kind: KindText,
+				OldMode: "000000", NewMode: "100644",
 				Hunks: []Hunk{{
-					OldStart: 0, OldLines: 0,
-					NewStart: 1, NewLines: 2,
+					OldStart: 0, OldLines: 0, NewStart: 1, NewLines: 2,
 					Lines: []Line{
 						{Type: "insert", New: ip(1), Content: "hello"},
 						{Type: "insert", New: ip(2), Content: "world"},
@@ -60,15 +96,16 @@ func TestParse(t *testing.T) {
 			}},
 		},
 		{
-			name:    "deleted file",
-			fixture: "deleted.diff",
+			name: "deleted file",
+			build: func(r *gittest.Repo) {
+				r.Write("gone.txt", "bye\nworld\n")
+				r.Commit("init", "gone.txt")
+				r.Remove("gone.txt")
+			},
 			want: []File{{
-				Path:    "gone.txt",
-				OldPath: "gone.txt",
-				Status:  StatusDeleted,
+				Path: "gone.txt", OldPath: "gone.txt", Status: StatusDeleted, Kind: KindText,
 				Hunks: []Hunk{{
-					OldStart: 1, OldLines: 2,
-					NewStart: 0, NewLines: 0,
+					OldStart: 1, OldLines: 2, NewStart: 0, NewLines: 0,
 					Lines: []Line{
 						{Type: "delete", Old: ip(1), Content: "bye"},
 						{Type: "delete", Old: ip(2), Content: "world"},
@@ -78,24 +115,32 @@ func TestParse(t *testing.T) {
 		},
 		{
 			name:    "renamed without changes",
-			fixture: "renamed.diff",
+			options: staged,
+			build: func(r *gittest.Repo) {
+				r.Write("old.txt", "same\n")
+				r.Commit("init", "old.txt")
+				r.Git("mv", "old.txt", "new.txt")
+			},
 			want: []File{{
-				Path:    "new.txt",
-				OldPath: "old.txt",
-				Status:  StatusRenamed,
-				Hunks:   []Hunk{},
+				Path: "new.txt", OldPath: "old.txt", Status: StatusRenamed, Kind: KindText,
+				OldMode: "100644", NewMode: "100644",
+				Hunks: []Hunk{},
 			}},
 		},
 		{
 			name:    "renamed with content changes",
-			fixture: "renamed_modified.diff",
+			options: staged,
+			build: func(r *gittest.Repo) {
+				r.Write("old.txt", "keep\nwas\n")
+				r.Commit("init", "old.txt")
+				r.Git("mv", "old.txt", "new.txt")
+				r.Write("new.txt", "keep\nnow\n")
+				r.Add("new.txt")
+			},
 			want: []File{{
-				Path:    "new.txt",
-				OldPath: "old.txt",
-				Status:  StatusRenamed,
+				Path: "new.txt", OldPath: "old.txt", Status: StatusRenamed, Kind: KindText,
 				Hunks: []Hunk{{
-					OldStart: 1, OldLines: 2,
-					NewStart: 1, NewLines: 2,
+					OldStart: 1, OldLines: 2, NewStart: 1, NewLines: 2,
 					Lines: []Line{
 						{Type: "context", Old: ip(1), New: ip(1), Content: "keep"},
 						{Type: "delete", Old: ip(2), Content: "was"},
@@ -106,51 +151,67 @@ func TestParse(t *testing.T) {
 		},
 		{
 			name:    "copied file",
-			fixture: "copied.diff",
+			options: []string{"--cached", "--find-copies-harder"},
+			build: func(r *gittest.Repo) {
+				r.Write("src.txt", "x\ny\n")
+				r.Commit("init", "src.txt")
+				r.Write("dst.txt", "x\ny\n")
+				r.Add("dst.txt")
+			},
 			want: []File{{
-				Path:    "dst.txt",
-				OldPath: "src.txt",
-				Status:  StatusCopied,
-				Hunks:   []Hunk{},
+				Path: "dst.txt", OldPath: "src.txt", Status: StatusCopied, Kind: KindText,
+				Hunks: []Hunk{},
 			}},
 		},
 		{
-			name:    "binary file",
-			fixture: "binary.diff",
+			name: "binary file keeps text hunks for the reader to classify",
+			build: func(r *gittest.Repo) {
+				r.Write("img.png", "ab\x00cd\n")
+				r.Commit("init", "img.png")
+				r.Write("img.png", "ab\x00ef\n")
+			},
 			want: []File{{
-				Path:    "img.png",
-				OldPath: "img.png",
-				Status:  StatusModified,
-				Binary:  true,
-				Hunks:   []Hunk{},
+				Path: "img.png", OldPath: "img.png", Status: StatusModified, Kind: KindText,
+				Hunks: []Hunk{{
+					OldStart: 1, OldLines: 1, NewStart: 1, NewLines: 1,
+					Lines: []Line{
+						{Type: "delete", Old: ip(1), Content: "ab\x00cd"},
+						{Type: "insert", New: ip(1), Content: "ab\x00ef"},
+					},
+				}},
 			}},
 		},
 		{
-			name:    "multiple hunks in one file",
-			fixture: "multi_hunk.diff",
+			name: "multiple hunks in one file",
+			build: func(r *gittest.Repo) {
+				r.Write("file.txt", "a\nb\nc\n"+fillers(20)+"x\ny\nz\n")
+				r.Commit("init", "file.txt")
+				r.Write("file.txt", "a\nB\nc\n"+fillers(20)+"x\nY\nz\n")
+			},
 			want: []File{{
-				Path:    "file.txt",
-				OldPath: "file.txt",
-				Status:  StatusModified,
+				Path: "file.txt", OldPath: "file.txt", Status: StatusModified, Kind: KindText,
 				Hunks: []Hunk{
 					{
-						OldStart: 1, OldLines: 3,
-						NewStart: 1, NewLines: 3,
+						OldStart: 1, OldLines: 5, NewStart: 1, NewLines: 5,
 						Lines: []Line{
 							{Type: "context", Old: ip(1), New: ip(1), Content: "a"},
 							{Type: "delete", Old: ip(2), Content: "b"},
 							{Type: "insert", New: ip(2), Content: "B"},
 							{Type: "context", Old: ip(3), New: ip(3), Content: "c"},
+							{Type: "context", Old: ip(4), New: ip(4), Content: "f"},
+							{Type: "context", Old: ip(5), New: ip(5), Content: "ff"},
 						},
 					},
 					{
-						OldStart: 10, OldLines: 3,
-						NewStart: 10, NewLines: 3,
+						OldStart: 22, OldLines: 5, NewStart: 22, NewLines: 5,
+						Section: strings.Repeat("f", 18),
 						Lines: []Line{
-							{Type: "context", Old: ip(10), New: ip(10), Content: "x"},
-							{Type: "delete", Old: ip(11), Content: "y"},
-							{Type: "insert", New: ip(11), Content: "Y"},
-							{Type: "context", Old: ip(12), New: ip(12), Content: "z"},
+							{Type: "context", Old: ip(22), New: ip(22), Content: strings.Repeat("f", 19)},
+							{Type: "context", Old: ip(23), New: ip(23), Content: strings.Repeat("f", 20)},
+							{Type: "context", Old: ip(24), New: ip(24), Content: "x"},
+							{Type: "delete", Old: ip(25), Content: "y"},
+							{Type: "insert", New: ip(25), Content: "Y"},
+							{Type: "context", Old: ip(26), New: ip(26), Content: "z"},
 						},
 					},
 				},
@@ -158,13 +219,19 @@ func TestParse(t *testing.T) {
 		},
 		{
 			name:    "multiple files",
-			fixture: "multi_file.diff",
+			options: staged,
+			build: func(r *gittest.Repo) {
+				r.Write("a.txt", "old\n")
+				r.Commit("init", "a.txt")
+				r.Write("a.txt", "new\n")
+				r.Write("b.txt", "brand new\n")
+				r.Add("a.txt", "b.txt")
+			},
 			want: []File{
 				{
-					Path: "a.txt", OldPath: "a.txt", Status: StatusModified,
+					Path: "a.txt", OldPath: "a.txt", Status: StatusModified, Kind: KindText,
 					Hunks: []Hunk{{
-						OldStart: 1, OldLines: 1,
-						NewStart: 1, NewLines: 1,
+						OldStart: 1, OldLines: 1, NewStart: 1, NewLines: 1,
 						Lines: []Line{
 							{Type: "delete", Old: ip(1), Content: "old"},
 							{Type: "insert", New: ip(1), Content: "new"},
@@ -172,10 +239,10 @@ func TestParse(t *testing.T) {
 					}},
 				},
 				{
-					Path: "b.txt", OldPath: "b.txt", Status: StatusAdded,
+					Path: "b.txt", OldPath: "b.txt", Status: StatusAdded, Kind: KindText,
+					OldMode: "000000", NewMode: "100644",
 					Hunks: []Hunk{{
-						OldStart: 0, OldLines: 0,
-						NewStart: 1, NewLines: 1,
+						OldStart: 0, OldLines: 0, NewStart: 1, NewLines: 1,
 						Lines: []Line{
 							{Type: "insert", New: ip(1), Content: "brand new"},
 						},
@@ -184,13 +251,16 @@ func TestParse(t *testing.T) {
 			},
 		},
 		{
-			name:    "no newline at end of file marker is skipped",
-			fixture: "no_newline.diff",
+			name: "no newline at end of file marker is skipped",
+			build: func(r *gittest.Repo) {
+				r.Write("no_nl.txt", "old")
+				r.Commit("init", "no_nl.txt")
+				r.Write("no_nl.txt", "new")
+			},
 			want: []File{{
-				Path: "no_nl.txt", OldPath: "no_nl.txt", Status: StatusModified,
+				Path: "no_nl.txt", OldPath: "no_nl.txt", Status: StatusModified, Kind: KindText,
 				Hunks: []Hunk{{
-					OldStart: 1, OldLines: 1,
-					NewStart: 1, NewLines: 1,
+					OldStart: 1, OldLines: 1, NewStart: 1, NewLines: 1,
 					Lines: []Line{
 						{Type: "delete", Old: ip(1), Content: "old"},
 						{Type: "insert", New: ip(1), Content: "new"},
@@ -199,14 +269,22 @@ func TestParse(t *testing.T) {
 			}},
 		},
 		{
-			name:    "hunk header carries section heading",
-			fixture: "section_heading.diff",
+			name: "hunk header carries section heading",
+			build: func(r *gittest.Repo) {
+				var b strings.Builder
+				b.WriteString("package main\n\nfunc main() {\n")
+				for i := range 19 {
+					b.WriteString("\tv" + string(rune('a'+i)) + " := " + string(rune('0'+i%10)) + "\n")
+				}
+				b.WriteString("\ta := 1\n\tb := 2\n\tc := 3\n\te := 5\n\tf := 6\n}\n")
+				r.Write("main.go", b.String())
+				r.Commit("init", "main.go")
+				r.Write("main.go", strings.Replace(b.String(), "\tc := 3\n", "\tc := 3\n\td := 4\n", 1))
+			},
 			want: []File{{
-				Path: "main.go", OldPath: "main.go", Status: StatusModified,
+				Path: "main.go", OldPath: "main.go", Status: StatusModified, Kind: KindText,
 				Hunks: []Hunk{{
-					OldStart: 23, OldLines: 6,
-					NewStart: 23, NewLines: 7,
-					Section: "func main() {",
+					OldStart: 23, OldLines: 6, NewStart: 23, NewLines: 7, Section: "func main() {",
 					Lines: []Line{
 						{Type: "context", Old: ip(23), New: ip(23), Content: "\ta := 1"},
 						{Type: "context", Old: ip(24), New: ip(24), Content: "\tb := 2"},
@@ -214,6 +292,7 @@ func TestParse(t *testing.T) {
 						{Type: "insert", New: ip(26), Content: "\td := 4"},
 						{Type: "context", Old: ip(26), New: ip(27), Content: "\te := 5"},
 						{Type: "context", Old: ip(27), New: ip(28), Content: "\tf := 6"},
+						{Type: "context", Old: ip(28), New: ip(29), Content: "}"},
 					},
 				}},
 			}},
@@ -222,17 +301,19 @@ func TestParse(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			input := tc.raw
-			if tc.fixture != "" {
-				b, err := os.ReadFile(filepath.Join("testdata", tc.fixture))
-				if err != nil {
-					t.Fatalf("read fixture: %v", err)
-				}
-				input = string(b)
-			}
-			got, err := Parse(input)
+			r := gittest.New(t)
+			tc.build(r)
+			got, err := Parse(diffOutput(t, r, tc.options, nil))
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
+			}
+			// Modes and blob ids come from Git and vary per run; clear them
+			// and compare the rest.
+			for i := range got {
+				got[i].OldMode, got[i].NewMode, got[i].OldID, got[i].NewID = "", "", "", ""
+			}
+			for i := range tc.want {
+				tc.want[i].OldMode, tc.want[i].NewMode = "", ""
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				gotJSON, _ := json.MarshalIndent(got, "", "  ")
@@ -243,15 +324,39 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// TestParseRecordsModesAndIDs: the raw entry's modes and blob ids reach the
+// file, and a missing side has none.
+func TestParseRecordsModesAndIDs(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("a.txt", "x\n")
+	r.Commit("init", "a.txt")
+	r.Write("b.sh", "#!/bin/sh\n")
+	r.Add("b.sh")
+	files, err := Parse(diffOutput(t, r, staged, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("got %d files, want 1 (b.sh)", len(files))
+	}
+	f := files[0]
+	if f.OldMode != "000000" || f.NewMode != "100644" || f.OldID != "" || len(f.NewID) != 40 {
+		t.Errorf("modes and ids = %s %s %q %q", f.OldMode, f.NewMode, f.OldID, f.NewID)
+	}
+	if f.NewID != strings.TrimSpace(r.Git("rev-parse", ":b.sh")) {
+		t.Errorf("NewID = %s, want the staged blob's id", f.NewID)
+	}
+}
+
 // TestParseEmptyReturnsNonNil guards the JSON contract: callers should always
 // see `"files": []` rather than `"files": null`.
 func TestParseEmptyReturnsNonNil(t *testing.T) {
-	files, err := Parse("")
+	files, err := Parse(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if files == nil {
-		t.Fatal("Parse(\"\") returned nil; want non-nil empty slice")
+		t.Fatal(`Parse(nil) returned nil; want non-nil empty slice`)
 	}
 	b, _ := json.Marshal(Diff{Files: files})
 	if got, want := string(b), `{"staged":false,"files":[]}`; got != want {
@@ -259,12 +364,13 @@ func TestParseEmptyReturnsNonNil(t *testing.T) {
 	}
 }
 
-// TestJSONShape locks the field names and null behaviour against SPEC.md.
+// TestJSONShape locks the field names the frontend reads, and shows the new
+// ones as omitted when empty.
 func TestJSONShape(t *testing.T) {
 	d := Diff{
 		Staged: false,
 		Files: []File{{
-			Path: "src/foo.ts", OldPath: "src/foo.ts", Status: "modified",
+			Path: "src/foo.ts", OldPath: "src/foo.ts", Status: "modified", Kind: KindText,
 			Hunks: []Hunk{{
 				OldStart: 12, OldLines: 6,
 				NewStart: 12, NewLines: 8,
@@ -280,8 +386,126 @@ func TestJSONShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"staged":false,"files":[{"path":"src/foo.ts","old_path":"src/foo.ts","status":"modified","hunks":[{"old_start":12,"old_lines":6,"new_start":12,"new_lines":8,"lines":[{"type":"context","old":12,"new":12,"content":"..."},{"type":"delete","old":13,"new":null,"content":"..."},{"type":"insert","old":null,"new":13,"content":"..."}]}]}]}`
+	want := `{"staged":false,"files":[{"path":"src/foo.ts","old_path":"src/foo.ts","status":"modified","kind":"text","hunks":[{"old_start":12,"old_lines":6,"new_start":12,"new_lines":8,"lines":[{"type":"context","old":12,"new":12,"content":"..."},{"type":"delete","old":13,"new":null,"content":"..."},{"type":"insert","old":null,"new":13,"content":"..."}]}]}]}`
 	if string(b) != want {
 		t.Errorf("JSON shape mismatch\ngot:  %s\nwant: %s", string(b), want)
+	}
+}
+
+// TestParseHostileNames: paths with a tab, a quote, a backslash and an
+// embedded " b/" keep their exact name, taken from the raw entry.
+func TestParseHostileNames(t *testing.T) {
+	r := gittest.New(t)
+	names := []string{"tab\tname", `q"uote`, `back\slash`, "x b/y.txt", "dir b/x c/z.txt"}
+	for _, n := range names {
+		r.Write(n, "one\n")
+	}
+	r.Commit("init", names...)
+	for i, n := range names {
+		r.Write(n, "one\ntwo "+string(rune('A'+i))+"\n")
+	}
+	files, err := Parse(diffOutput(t, r, nil, nil))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(files) != len(names) {
+		t.Fatalf("got %d files, want %d", len(files), len(names))
+	}
+	for _, f := range files {
+		want := f.Path
+		if f.OldPath != want || f.Status != StatusModified || len(f.Hunks) != 1 {
+			t.Errorf("%+v", f)
+			continue
+		}
+		last := f.Hunks[0].Lines[len(f.Hunks[0].Lines)-1]
+		if last.Type != "insert" || !strings.HasPrefix(last.Content, "two ") {
+			t.Errorf("%q: hunks = %+v", want, f.Hunks)
+		}
+	}
+}
+
+// TestParseRejectsPatchForAnotherFile: when a patch doesn't describe its raw
+// entry, the whole diff fails rather than showing content under another name.
+func TestParseRejectsMismatchedPatch(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("secret.txt", "top\nsecret\ncode\n")
+	r.Write("innocent.txt", "top\ninnocent\ncode\n")
+	r.Commit("init", "secret.txt", "innocent.txt")
+	r.Write("secret.txt", "top\nsecret\ncode\nmore\n")
+	r.Write("innocent.txt", "top\ninnocent\ncode\nmore\n")
+	out := diffOutput(t, r, nil, nil)
+
+	good, err := Parse(out)
+	if err != nil || len(good) != 2 {
+		t.Fatalf("Parse of the real output: %v, %d files", err, len(good))
+	}
+
+	// A raw entry naming innocent.txt for the patch of secret.txt.
+	forged := replaceOnce(string(out), "secret.txt\x00", "innocent.txt\x00")
+	if forged == string(out) {
+		t.Fatal("test setup: raw entry not found")
+	}
+	if _, err := Parse([]byte(forged)); err == nil {
+		t.Error("a patch shown under another file's name was accepted")
+	}
+
+	// A patch whose --- line names another file.
+	forged = replaceOnce(string(out), "--- a/secret.txt\n", "--- a/innocent.txt\n")
+	if _, err := Parse([]byte(forged)); err == nil {
+		t.Error("a patch naming another file in --- was accepted")
+	}
+
+	// Patch text without a raw entry.
+	if _, err := Parse(append(out, "diff --git a/x b/x\n"...)); err == nil {
+		t.Error("patch text without a raw entry was accepted")
+	}
+}
+
+func replaceOnce(s, old, new string) string {
+	i := strings.Index(s, old)
+	if i < 0 {
+		return s
+	}
+	return s[:i] + new + s[i+len(old):]
+}
+
+func TestParseMarksLossyContent(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("bin.txt", "abc\n")
+	r.Commit("init", "bin.txt")
+	r.Write("bin.txt", "a\xffb\n")
+	files, err := Parse(diffOutput(t, r, nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || !files[0].Lossy {
+		t.Fatalf("files = %+v, want one lossy file", files)
+	}
+	got := files[0].Hunks[0].Lines[1].Content
+	if got != "a\uFFFDb" {
+		t.Errorf("insert content = %q, want the invalid byte replaced", got)
+	}
+}
+
+func TestSplitRaw(t *testing.T) {
+	id1, id2 := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	in := ":100644 100644 " + id1 + " " + id2 + " M\x00plain\x00:100644 100644 " + id1 + " " + id2 + " R100\x00old\x00new\x00\x00diff --git a/plain b/plain\n"
+	entries, patch, err := SplitRaw([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].Path != "plain" || entries[1].OldPath != "old" || entries[1].Path != "new" || entries[1].Status != "R" {
+		t.Errorf("entries = %+v", entries)
+	}
+	if string(patch) != "diff --git a/plain b/plain\n" {
+		t.Errorf("patch = %q", patch)
+	}
+	for _, bad := range []string{"x", ":\x00", ":1 2 3 4 MM\x00p\x00", ":100644 100644 abc def M\x00p", ":100644 100644 abc def M\x00p\x00junk"} {
+		if _, _, err := SplitRaw([]byte(bad)); err == nil {
+			t.Errorf("SplitRaw(%q) accepted", bad)
+		}
+	}
+	if e, rest, err := SplitRaw(nil); err != nil || e != nil || rest != nil {
+		t.Errorf("SplitRaw(nil) = %v, %v, %v", e, rest, err)
 	}
 }
