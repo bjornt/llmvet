@@ -1201,3 +1201,25 @@ func TestDiff_SHA256Repository(t *testing.T) {
 		t.Errorf("Blobs of a tree id = %d, %v; want none", len(blobs), err)
 	}
 }
+
+// TestDiff_UnmergedFollowedByAnotherChange: Git prints the combined entry of
+// an unmerged path with no note and no patch, directly before the patch of
+// the next entry. That patch belongs to the next entry.
+func TestDiff_UnmergedFollowedByAnotherChange(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("tracked.txt", "one\n")
+	r.Commit("init", "tracked.txt")
+	r.ConflictBothAdded("added.txt", "ours\n", "theirs\n")
+	r.Write("tracked.txt", "one\ntwo\n")
+	s := openSource(t, r, Scope{})
+	vd, err := s.Diff(context.Background(), View{Kind: ViewUnstaged}, DiffOptions{Context: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := fileByName(t, vd.Files, "added.txt"); f.Status != diff.StatusUnmerged || len(f.Hunks) != 1 || f.OldID != blobID([]byte("ours\n"), 40) {
+		t.Errorf("added.txt = %+v, want unmerged with its diff against ours", f)
+	}
+	if f := fileByName(t, vd.Files, "tracked.txt"); f.Status != diff.StatusModified || len(f.Hunks) != 1 || f.Hunks[0].Lines[1].Content != "two" {
+		t.Errorf("tracked.txt = %+v, want its own patch", f)
+	}
+}

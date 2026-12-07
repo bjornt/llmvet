@@ -114,6 +114,24 @@ func (r *Repo) Mkfifo(path string) {
 	}
 }
 
+// ConflictBothAdded leaves path unmerged with no base version: each branch
+// adds it with different content, and merging stops with conflict markers.
+func (r *Repo) ConflictBothAdded(path, ours, theirs string) {
+	r.t.Helper()
+	base := strings.TrimSpace(r.Git("symbolic-ref", "--quiet", "--short", "HEAD"))
+	r.Git("checkout", "-q", "-b", "ours-branch")
+	r.Write(path, ours)
+	r.Commit("ours", path)
+	r.Git("checkout", "-q", base)
+	r.Git("checkout", "-q", "-b", "theirs-branch")
+	r.Write(path, theirs)
+	r.Commit("theirs", path)
+	r.Git("checkout", "-q", "ours-branch")
+	if _, err := r.GitErr("merge", "theirs-branch"); err == nil {
+		r.t.Fatal("the merge succeeded; the test needs a conflict")
+	}
+}
+
 // Conflict leaves path unmerged: both the current branch and a new branch
 // change it, and merging the new branch stops with Git's conflict markers in
 // the working-tree file. The index then holds the base, "ours" and "theirs"

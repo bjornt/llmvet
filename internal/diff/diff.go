@@ -306,6 +306,13 @@ func Parse(out []byte) ([]File, error) {
 	}
 	start := 0
 	for i := range raw {
+		if raw[i].Unmerged && !bytes.HasPrefix(patch[start:], unmergedNote) {
+			// Against the working tree, Git prints an unmerged path's
+			// entry alone: no note, no patch. What follows belongs to
+			// the next entry.
+			files = append(files, unmergedFile(&raw[i]))
+			continue
+		}
 		end := nextPatch(patch[start:]) + start
 		f, err := parseBlock(&raw[i], patch[start:end])
 		if err != nil {
@@ -331,12 +338,6 @@ func parseBlock(e *RawEntry, block []byte) (File, error) {
 		if err := headerName(string(name), e.Path); err != nil {
 			return File{}, fmt.Errorf("unmerged note %q: %w", name, err)
 		}
-		return unmergedFile(e), nil
-	}
-	if e.Unmerged {
-		// Git prints no patch for an unmerged path. Should one follow anyway
-		// (a combined diff, which has two old sides), it isn't shown: the
-		// status says the path is unmerged.
 		return unmergedFile(e), nil
 	}
 	lines := splitLines(block)
