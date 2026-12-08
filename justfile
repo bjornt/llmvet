@@ -27,6 +27,11 @@ build: web
 extensions:
     cd {{share_dir}} && npm install && npm run build
 
+# Rebuild the sample data of `llmvet serve --demo` from
+# open-design/review-data.js.
+demo-data:
+    node scripts/demo-data.mjs
+
 test:
     go test ./...
 

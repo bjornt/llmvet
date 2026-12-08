@@ -1,0 +1,22 @@
+# systemd user socket for llmvet: the review UI's port and the host's
+# client socket. The first connection starts llmvet.service.
+#
+# Install both units in ~/.config/systemd/user/ (or /etc/systemd/user/),
+# adjust ExecStart in llmvet.service to where the llmvet binary lives,
+# then:
+#
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now llmvet.socket
+[Unit]
+Description=llmvet review service
+
+[Socket]
+# The review UI, on the loopback address.
+ListenStream=127.0.0.1:7417
+# The trusted client socket: the host's own llmvet clients connect to it.
+ListenStream=%t/llmvet/client.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=default.target

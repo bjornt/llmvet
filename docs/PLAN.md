@@ -1621,6 +1621,50 @@ commits and ranges can be reviewed.
   - The harness flow through the updated extension: approve, approve with
     notes, submit, discard.
 
+**Status: done** (release 0.5.0). Changes found while implementing:
+- The register body carries `hash_len` (40 or 64), the repository's hash
+  length, so the daemon can check every id a client sends.
+- A poll body carries `ack`: the client's last poll acknowledges the
+  decision, and the summary reports `decision_delivered`.
+- A comments view's `ViewDiff` carries `commits` (how many commits it
+  spans) and `truncated` (the daemon cut the file list at its cap, 20 000);
+  the daemon sets `truncated`, never a client.
+- `review.Stack`, `Uncommitted` and `LayerStats` have JSON tags matching
+  the examples in 4.3.
+- Login codes are issued by the daemon over the trusted client socket
+  (`POST /v1/login-code`, trusted credentials only) and redeemed by
+  `POST /api/login`; `ui-secret` signs the session cookie, so a browser
+  stays logged in across a daemon restart. `GET /api/session` answers 401
+  when the browser isn't logged in.
+- Reattaching is `POST /v1/reviews/{id}/attach`; an aborted review answers
+  with `decision` `discard`, and the client exits 130.
+- Uncommitted views are cached until the client reports a changed
+  fingerprint (the `stack_changed` event); the next request asks the client
+  again and answers `If-None-Match` with the new ETag. The client also
+  sends the event when signature checks finish, and the summary carries
+  `stack_version`, which changes whenever the daemon holds a new stack.
+- `anchor_text` is the commented lines as the shown diff gives them, not
+  read from the blob; the blob is still pinned with the review for 5.4.
+- A comment's JSON also carries `etag` (the diff it was made on),
+  `old_path`, `commits`, `root` and `view_label`.
+- Approving without comments prints nothing, in `text` as on stdout.
+- A prompt built while the client is away and no stack was ever fetched
+  says `(HEAD unknown)` in its scope line; such a comment's state of
+  being outdated stays what it was.
+- Short ids in the prompt and the labels are the first seven hex
+  characters (the stack's `short`), not Git's `%h` abbreviation.
+- `PUT /api/reviews/{id}/viewed` and `GET …/view/comments` belong to
+  phase 4 (8.6, 5.5) and are not served yet; `GET …/blobs/{oid}` serves
+  the blobs the daemon holds.
+- `daemon-scope: user` and socket activation in the snap are unverified
+  (snapcraft isn't installed where this was implemented); the snap runs
+  the daemon as a user daemon and documents `llmvet serve` by hand as the
+  fallback.
+- `go test -race` could not be run where this was implemented (no C
+  compiler); the concurrency test runs without it. Thirteen protections
+  were each removed once with `go test -overlay` and the test that covers
+  each failed.
+
 ### 9.5 Phase 3: the new UI (release 0.6.0)
 
 Everything in section 8 except what phase 4 lists.

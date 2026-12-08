@@ -1,0 +1,16 @@
+[Unit]
+Description=llmvet review service
+Documentation=https://github.com/anthropics/llmvet
+Requires=llmvet.socket
+
+[Service]
+Type=simple
+# The daemon takes the listeners from systemd (the UI and the host's
+# client socket) and creates the sockets of its own that the config names,
+# such as the sandboxes socket.
+ExecStart=/usr/local/bin/llmvet serve
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
