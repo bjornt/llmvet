@@ -393,7 +393,7 @@ func (d *Daemon) Listen() error {
 		d.listeners = append(d.listeners, d.limited(l))
 	}
 	if d.opts.Config.ClientTCP != "" && len(d.opts.ClientListeners) > len(d.opts.Config.ClientSockets) {
-		d.listeners = append(d.listeners, d.opts.ClientListeners[len(d.opts.Config.ClientSockets)])
+		d.listeners = append(d.listeners, d.limited(d.opts.ClientListeners[len(d.opts.Config.ClientSockets)]))
 	} else if d.opts.Config.ClientTCP != "" {
 		l, err := net.Listen("tcp", d.opts.Config.ClientTCP)
 		if err != nil {

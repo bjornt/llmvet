@@ -159,7 +159,6 @@ func (s *store) loadAll() ([]*Review, error) {
 	return reviews, nil
 }
 
-// save writes a review's record.
 // save writes a review's record. A record over the load limit is refused:
 // it could never be read back, and would fail every later start.
 func (s *store) save(r *Review) error {

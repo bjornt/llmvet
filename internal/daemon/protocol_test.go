@@ -538,8 +538,9 @@ func TestCachedViewsWhileDisconnected(t *testing.T) {
 	if rec := c.h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &body); rec.Code != 200 || body["stale"] != true {
 		t.Errorf("staged view after disconnect: status %d, stale %v", rec.Code, body["stale"])
 	}
-	if rec := c.h.API("GET", "/api/reviews/"+c.id+"/stack", "", &body); rec.Code != 200 || body["stale"] != true {
-		t.Errorf("stack after disconnect: status %d, stale %v", rec.Code, body["stale"])
+	var stack map[string]any
+	if rec := c.h.API("GET", "/api/reviews/"+c.id+"/stack", "", &stack); rec.Code != 200 || stack["stale"] != true {
+		t.Errorf("stack after disconnect: status %d, stale %v", rec.Code, stack["stale"])
 	}
 	if rec := c.h.API("GET", "/api/reviews/"+c.id+"/view?v=unstaged", "", nil); rec.Code != 503 {
 		t.Errorf("never-loaded view after disconnect: status %d, want 503", rec.Code)
@@ -820,10 +821,6 @@ func TestBadViewAndHistoryParametersAnswer400(t *testing.T) {
 // over 64 KiB is refused.
 func TestStrictBodies(t *testing.T) {
 	c, src := newFake(t)
-	bad := func(body string) func(string) *http.Response {
-		return func(path string) *http.Response { return nil }
-	}
-	_ = bad
 	for _, body := range []string{
 		`{"protocol":1,"client_version":"t","hash_len":40,"extra":1}`,
 		`{"protocol":1,"client_version":"t","hash_len":40} {}`,
@@ -899,11 +896,29 @@ func TestStackChangedPipeline(t *testing.T) {
 	})
 	var vd map[string]any
 	h := c.h
-	h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd)
+	original := src.diffs[review.View{Kind: review.ViewStaged}]
+	// While the client is connected, every view request asks the client
+	// for the diff, so each of these goes through the fake client.
+	c.ask(func() { h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd) })
 	etag := vd["etag"].(string)
-	if rec := h.RequestWith("GET", "/api/reviews/"+c.id+"/view?v=staged", "", map[string]string{"Cookie": h.Cookie(), "If-None-Match": etag}, nil); rec.Code != 304 {
+	var rec *httptest.ResponseRecorder
+	c.ask(func() {
+		rec = h.RequestWith("GET", "/api/reviews/"+c.id+"/view?v=staged", "", map[string]string{"Cookie": h.Cookie(), "If-None-Match": etag}, nil)
+	})
+	if rec.Code != 304 {
 		t.Errorf("view with the current ETag: %d, want 304", rec.Code)
 	}
+	// Without any event, a change the fingerprint doesn't notice shows as
+	// soon as the view is asked for again while the client is connected.
+	edited := textDiff(review.View{Kind: review.ViewStaged}, "a.txt", []diff.Line{{Type: "insert", New: new(1), Content: "edited"}})
+	edited.ETag = `"edited"`
+	src.diffs[review.View{Kind: review.ViewStaged}] = edited
+	c.ask(func() { h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd) })
+	if vd["etag"] != `"edited"` {
+		t.Errorf("view after an unreported change = %v, want the new diff", vd["etag"])
+	}
+	src.diffs[review.View{Kind: review.ViewStaged}] = original
+	c.ask(func() { h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd) })
 	fp := strings.Repeat("f", 64)
 	c.h.SocketRequest(c.h.Client, "POST", "/v1/reviews/"+c.id+"/poll", c.key, `{"events":[{"type":"stack_changed","fingerprint":"`+fp+`"}]}`, nil)
 	var s map[string]any
@@ -922,11 +937,14 @@ func TestStackChangedPipeline(t *testing.T) {
 	c.ask(func() {
 		_, _ = c.h.Daemon().Source(r).Diff(context.Background(), review.View{Kind: review.ViewStaged}, review.DiffOptions{Context: 3})
 	})
-	h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd)
+	c.ask(func() { h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd) })
 	if vd["etag"] != `"changed"` {
 		t.Errorf("view after the change = %v, want the new diff", vd["etag"])
 	}
-	if rec := h.RequestWith("GET", "/api/reviews/"+c.id+"/view?v=staged", "", map[string]string{"Cookie": h.Cookie(), "If-None-Match": etag}, nil); rec.Code != 200 {
+	c.ask(func() {
+		rec = h.RequestWith("GET", "/api/reviews/"+c.id+"/view?v=staged", "", map[string]string{"Cookie": h.Cookie(), "If-None-Match": etag}, nil)
+	})
+	if rec.Code != 200 {
 		t.Errorf("view with an old ETag: %d, want 200", rec.Code)
 	}
 	// A fresh stack fetch picks up the fingerprint and bumps the version.

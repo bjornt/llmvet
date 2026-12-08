@@ -111,6 +111,7 @@ func validateStack(st *review.Stack, hashLen int) error {
 	if err := validateCommits(st.Commits, hashLen, MaxCommits); err != nil {
 		return err
 	}
+	st.Stale = false
 	if st.Uncommitted != nil {
 		for _, l := range []review.LayerStats{st.Uncommitted.Staged, st.Uncommitted.Unstaged} {
 			if l.Files < 0 || l.Added < 0 || l.Deleted < 0 || l.Untracked < 0 {
@@ -173,7 +174,7 @@ func validateDiff(vd *review.ViewDiff, hashLen int, want review.View) error {
 		return errors.New("missing etag")
 	}
 	// Only the daemon sets these.
-	vd.Truncated = false
+	vd.Truncated, vd.Stale = false, false
 	if vd.Commits < 0 {
 		return errors.New("negative commit count")
 	}

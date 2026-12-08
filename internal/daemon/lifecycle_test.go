@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"llmvet/internal/daemon"
+	"llmvet/internal/diff"
 	"llmvet/internal/llmvettest"
 	"llmvet/internal/review"
 )
@@ -95,5 +97,68 @@ func TestRetention(t *testing.T) {
 	}
 	if resp := h.RequestWith("GET", "/api/reviews/"+reg.ReviewID, "", map[string]string{"Cookie": h.Cookie()}, nil); resp.Code != http.StatusNotFound {
 		t.Errorf("finished review answers %d, want 404", resp.Code)
+	}
+}
+
+// TestStackChangedMarksOutdated: a stack_changed event whose new diff no
+// longer shows a commented line sets the comment's outdated flag, bumps
+// comments_version and is persisted.
+func TestStackChangedMarksOutdated(t *testing.T) {
+	c, src := newFake(t)
+	v := review.View{Kind: review.ViewStaged}
+	// The UI loads the view before commenting on it.
+	c.ask(func() { c.h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", nil) })
+	// A comment on a.txt's added line 2, which the view shows.
+	c.ask(func() {
+		if rec := c.h.API("POST", "/api/reviews/"+c.id+"/comments", `{"view":"staged","etag":"\"fake:staged\"","body":"Why 2?","path":"a.txt","side":"new","start_line":2,"end_line":2}`, nil); rec.Code != 201 {
+			t.Fatalf("comment: %d %s", rec.Code, rec.Body)
+		}
+	})
+	var list []map[string]any
+	c.h.API("GET", "/api/reviews/"+c.id+"/comments", "", &list)
+	if len(list) != 1 || list[0]["outdated"] == true {
+		t.Fatalf("comments before the change = %v", list)
+	}
+	summary := func() map[string]any {
+		var s map[string]any
+		c.h.API("GET", "/api/reviews/"+c.id, "", &s)
+		return s
+	}
+	if summary()["comments_version"] != float64(1) {
+		t.Fatalf("comments_version = %v, want 1", summary()["comments_version"])
+	}
+	// The working tree changes so a.txt has another blob on the new side.
+	changed := textDiff(v, "a.txt", []diff.Line{{Type: "insert", New: new(1), Content: "one else"}})
+	changed.Files[0].NewID = id('9')
+	src.diffs[v] = changed
+	if res := c.poll("[]", `[{"type":"stack_changed","fingerprint":"`+strings.Repeat("e", 64)+`"}]`); len(res.Requests) != 0 {
+		c.poll(c.serve(res), "")
+	}
+	// The daemon works the flag out off the poll's way, asking the client
+	// for the commented view: serve those asks until the flag is stored.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var s map[string]any
+		c.h.API("GET", "/api/reviews/"+c.id, "", &s)
+		if s["comments_version"] == float64(2) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("comments_version = %v, want 2 after the change", s["comments_version"])
+		}
+		c.ask(func() { time.Sleep(10 * time.Millisecond) })
+	}
+	c.h.API("GET", "/api/reviews/"+c.id+"/comments", "", &list)
+	if len(list) != 1 || list[0]["outdated"] != true {
+		t.Fatalf("comments after the change = %v, want outdated", list)
+	}
+	// The flag is persisted: a restarted daemon serves it without the
+	// client.
+	opts := llmvettest.Options{PollWait: 20 * time.Millisecond, DisconnectAfter: 300 * time.Millisecond}
+	c.h.Restart(opts)
+	c.h.Login()
+	c.h.API("GET", "/api/reviews/"+c.id+"/comments", "", &list)
+	if len(list) != 1 || list[0]["outdated"] != true {
+		t.Errorf("comments after a restart = %v, want outdated", list)
 	}
 }

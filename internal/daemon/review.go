@@ -137,9 +137,6 @@ func (d *Daemon) summaryOf(r *Review) Summary {
 	if r.Decision != nil {
 		s.DecisionKind, s.DecisionDelivered = r.Decision.Kind, r.Delivered
 	}
-	if r.Stack != nil {
-		s.Head = r.Stack.Head
-	}
 	s.ClientConnected = r.connected(time.Now(), d.disconnectAfter())
 	return s
 }

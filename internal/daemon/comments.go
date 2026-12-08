@@ -377,7 +377,11 @@ func (d *Daemon) Finish(r *Review, kind string) (*Decision, error) {
 
 	var dec *Decision
 	if kind == prompt.DecisionDiscard {
+		// The report reads the review's fields: under the lock, as
+		// everywhere else that reads them.
+		d.mu.Lock()
 		dec = d.discardDecision(r)
+		d.mu.Unlock()
 	} else {
 		text, js, err := d.prompt(r, kind)
 		if err != nil {

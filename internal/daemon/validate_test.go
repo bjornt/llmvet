@@ -19,12 +19,12 @@ func blobID(c byte) string { return strings.Repeat(string(c), 40) }
 func TestValidateDiffRefusesWhatItCanNotCut(t *testing.T) {
 	v := review.View{Kind: review.ViewStaged}
 	vd := &review.ViewDiff{View: v, ETag: `"e"`, Old: review.Version{Kind: review.VersionIndex}, New: review.Version{Kind: review.VersionWorktree},
-		Truncated: true, Files: []diff.File{{Path: "a", OldPath: "a", Status: diff.StatusModified, Kind: diff.KindText, Hunks: []diff.Hunk{{OldStart: 1, NewStart: 1}}}}}
+		Truncated: true, Stale: true, Files: []diff.File{{Path: "a", OldPath: "a", Status: diff.StatusModified, Kind: diff.KindText, Hunks: []diff.Hunk{{OldStart: 1, NewStart: 1}}}}}
 	if err := validateDiff(vd, 40, v); err != nil {
 		t.Fatalf("valid diff: %v", err)
 	}
-	if vd.Truncated {
-		t.Error("a client-set truncated flag survived")
+	if vd.Truncated || vd.Stale {
+		t.Error("a client-set truncated or stale flag survived")
 	}
 	vd.Truncated, vd.Commits = false, -1
 	if err := validateDiff(vd, 40, v); err == nil || !strings.Contains(err.Error(), "commit count") {
@@ -59,8 +59,12 @@ func TestValidateStackRefusesNegativeStats(t *testing.T) {
 		t.Errorf("negative layer stats: %v", err)
 	}
 	st.Uncommitted = &review.Uncommitted{Staged: review.LayerStats{Files: 1}}
+	st.Stale = true
 	if err := validateStack(st, 40); err != nil {
 		t.Errorf("valid stack: %v", err)
+	}
+	if st.Stale {
+		t.Error("a client-set stale flag survived")
 	}
 	st.Commits = []review.Commit{{SHA: "not-an-id"}}
 	if err := validateStack(st, 40); err == nil {
