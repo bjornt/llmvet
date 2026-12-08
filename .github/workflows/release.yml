@@ -94,8 +94,6 @@ jobs:
                     sudo chown root:root /
                     sudo snap install --classic snapcraft
                   fi
-                  snapcraft login
-                  trap 'snapcraft logout || true' EXIT
 
                   # Each architecture has its own revision of the version.
                   IFS=',' read -r -a builds <<< "${{ steps.fetch.outputs.revisions }}"
