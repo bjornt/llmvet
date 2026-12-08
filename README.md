@@ -61,38 +61,34 @@ output to exist at compile time.
 
 ## Releases
 
-Releases are cut from a version tag and published automatically by the
-`release` GitHub Actions workflow (`.github/workflows/release.yml`).
+Every commit merged to `main` passes `check` and is then built as a snap and
+published to the Snap Store's `edge` channel (`.github/workflows/snap.yml`). The
+`release` workflow (`.github/workflows/release.yml`) releases such a commit to
+the `stable` channel and creates the GitHub Release; it builds nothing.
 
 To release:
 
 1. Bump `var Version` in `cmd/llmvet/main.go` and merge to `main`.
-2. Tag the commit and push the tag:
+2. Wait for that commit's snap to reach the `edge` channel and test it
+   (`sudo snap install llmvet --edge`).
+3. Start the `release` workflow from the Actions tab with that version (and the
+   commit's SHA as `ref`, if `main` has moved on since).
 
-   ```
-   git tag v0.2.0        # must match var Version
-   git push origin v0.2.0
-   ```
-
-Pushing the tag mirrors the repo to Launchpad, which builds the snap and
-publishes it to the Snap Store for every architecture. The `release` workflow
-then waits for that store build, downloads each architecture's snap, verifies
-its `sha3-384`, extracts `bin/llmvet` from the squashfs, and creates the
-GitHub Release with:
+The workflow first checks that the version matches `var Version` and that the
+store holds that commit for both `amd64` and `arm64` (adjust `--arches` in the
+workflow to change that set; a missing architecture fails the release rather
+than shipping a partial set). Only then does it release those store revisions
+to `stable`, create and push the tag (`v0.2.0` for version `0.2.0`), and draft
+the GitHub Release with:
 
 - `llmvet_<version>_<arch>.snap` — the published snap, per architecture
 - `llmvet_<version>_<arch>` — the executable extracted from that snap
 - `SHA256SUMS` — checksums over every attached file
 
-The release targets `amd64` and `arm64`; both must be published at the target
-version or the release fails rather than shipping a partial set. (The snap also
-builds `ppc64el` and `s390x`, but those are not currently included — adjust
-`--arches` in `.github/workflows/release.yml` to change the set.) Because the
-store build is asynchronous, the workflow polls for up to ~40 minutes for both
-architectures to appear. If a tag is pushed before the snap is ready — or a
-build lags past the timeout — re-run the workflow manually (Actions → release →
-Run workflow) once the builds have landed; it will attach the assets to the
-existing release.
+A run that fails before the tag step leaves nothing behind: fix the cause and
+start it again. If it fails after the tag was pushed, starting it again for the
+same version and commit finishes the release without moving the tag. Review
+the draft release and publish it when ready.
 
 The released executables are byte-identical to what Snap Store users get —
 they are extracted from the published snaps, not rebuilt.

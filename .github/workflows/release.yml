@@ -1,29 +1,37 @@
 name: release
 
-# Publish a GitHub Release with the snaps and per-architecture executables.
+# Release a commit that is already in the Snap Store.
 #
-# The binaries are NOT rebuilt here. The snap is published to the Snap Store
-# for every architecture; this workflow downloads
-# those exact snaps, verifies them, extracts bin/llmvet from each, and attaches
-# everything to the release. That keeps the released executables bit-identical
-# to what store users get.
+# The snap is built and published to the store's edge channel for every
+# commit on main (see snap.yml). This workflow builds nothing. Start it by
+# hand once the edge build of the commit has been tested; it:
 #
-# Trigger by pushing a semver tag (e.g. `v0.2.0`), or run manually from the
-# Actions tab (workflow_dispatch) once the store build for that tag is ready.
+#   1. checks the requested version against the source of that commit,
+#   2. waits for the store to hold that commit on every architecture,
+#   3. releases those store revisions to the stable channel,
+#   4. creates and pushes the version tag, then
+#   5. drafts a GitHub Release with the snaps and the executables extracted
+#      from them.
 #
-# Timing: pushing the tag also mirrors to Launchpad (see lp-git-mirror.yml),
-# which then builds and publishes the snap asynchronously. This job polls the
-# store for up to --timeout seconds waiting for the matching version to appear.
+# The binaries are NOT rebuilt here. The released executables are extracted
+# from the store's snaps, which keeps them bit-identical to what store users
+# get.
+#
+# The tag is created here, after every check has passed, so a failed run
+# leaves no tag behind. Only the draft release comes after it; if that step
+# fails, start the workflow again for the same commit.
 
 on:
-    push:
-        tags:
-            - "v*"
     workflow_dispatch:
         inputs:
-            tag:
-                description: "Existing tag to release (e.g. v0.2.0)"
+            version:
+                description: "Version to release (e.g. 0.2.0); must match var Version"
                 required: true
+                type: string
+            ref:
+                description: "Commit, branch or tag to release"
+                default: main
+                type: string
 
 permissions:
     contents: write
@@ -32,18 +40,9 @@ jobs:
     release:
         runs-on: ubuntu-latest
         steps:
-            - name: Resolve tag
-              id: tag
-              run: |
-                  if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-                    echo "ref=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
-                  else
-                    echo "ref=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-                  fi
-
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
-                  ref: ${{ steps.tag.outputs.ref }}
+                  ref: ${{ inputs.ref }}
                   # Full history is required to count commits for the version string.
                   fetch-depth: 0
 
@@ -51,22 +50,23 @@ jobs:
               id: version
               run: |
                   set -euo pipefail
-                  tag="${{ steps.tag.outputs.ref }}"
+                  tag="v${{ inputs.version }}"
                   # Recompute the version string exactly as snap/snapcraft.yaml does.
                   base_version="$(sed -n 's/^var Version = "\(.*\)"/\1/p' cmd/llmvet/main.go)"
                   commit_index="$(git rev-list --count HEAD)"
                   short_hash="$(git rev-parse --short HEAD)"
                   version="${base_version}-${commit_index}-g${short_hash}"
 
-                  # Sanity: the tag must match the source version (tag `v0.2.0` -> `0.2.0`).
-                  if [ "${tag#v}" != "$base_version" ]; then
-                    echo "::error::tag ${tag} does not match main.go version ${base_version}" \
-                      "(bump 'var Version' or fix the tag)"
+                  # Sanity: the requested version must match the source version.
+                  if [ "${{ inputs.version }}" != "$base_version" ]; then
+                    echo "::error::version ${{ inputs.version }} does not match main.go version ${base_version}" \
+                      "(bump 'var Version' or release the commit that has it)"
                     exit 1
                   fi
 
+                  echo "tag=${tag}" >> "$GITHUB_OUTPUT"
                   echo "version=${version}" >> "$GITHUB_OUTPUT"
-                  echo "Releasing snap version ${version} for tag ${tag}"
+                  echo "Releasing snap version ${version} as ${tag}"
 
             - name: Install squashfs-tools
               run: sudo apt-get update && sudo apt-get install -y squashfs-tools
@@ -82,12 +82,57 @@ jobs:
                     --timeout 2400 \
                     --interval 30
 
+            - name: Release to the stable channel
+              env:
+                  SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.STORE_LOGIN }}
+              run: |
+                  set -euo pipefail
+                  # Same setup as snapcore/action-publish (see snap.yml): the
+                  # runner has snapd but not snapcraft, and snap-confine needs
+                  # root to own /.
+                  if [ ! -x /snap/bin/snapcraft ]; then
+                    sudo chown root:root /
+                    sudo snap install --classic snapcraft
+                  fi
+                  login_file="$RUNNER_TEMP/snap-store-login"
+                  printf '%s' "$SNAPCRAFT_STORE_CREDENTIALS" > "$login_file"
+                  snapcraft login --with "$login_file"
+                  rm -f "$login_file"
+                  trap 'snapcraft logout || true' EXIT
+
+                  # Each architecture has its own revision of the version.
+                  IFS=',' read -r -a builds <<< "${{ steps.fetch.outputs.revisions }}"
+                  for build in "${builds[@]}"; do
+                    arch="${build%%:*}"
+                    snapcraft release llmvet "${build##*:}" stable
+                    echo "released ${arch} revision ${build##*:} to stable"
+                  done
+
+            - name: Create tag
+              run: |
+                  set -euo pipefail
+                  tag="${{ steps.version.outputs.tag }}"
+                  sha="$(git rev-parse HEAD)"
+                  if tagged="$(git rev-parse -q --verify "refs/tags/${tag}^{commit}")"; then
+                    # A run started again after this step must not move the tag.
+                    if [ "$tagged" != "$sha" ]; then
+                      echo "::error::tag ${tag} already exists on ${tagged}, not ${sha}"
+                      exit 1
+                    fi
+                    echo "${tag} already points at ${sha}"
+                  else
+                    git config user.name "github-actions[bot]"
+                    git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                    git tag -a "$tag" -m "Release ${tag}" "$sha"
+                    git push origin "refs/tags/${tag}"
+                  fi
+
             - name: Create GitHub Release
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
-                  tag="${{ steps.tag.outputs.ref }}"
+                  tag="${{ steps.version.outputs.tag }}"
                   notes=".release-notes.md"
                   {
                     echo "Snaps and per-architecture executables extracted from the"

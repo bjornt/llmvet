@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Collect release artifacts for llmvet from the Snap Store.
 
-The snap is built on Launchpad and published to the store for every
-architecture. Each build is stamped with a version string that is a
-deterministic function of the source commit:
+The snap is built for every commit on main and published to the store's
+edge channel for every architecture. Each build is stamped with a version
+string that is a deterministic function of the source commit:
 
     <base>-<commit-count>-g<short-hash>
 
@@ -18,11 +18,10 @@ Output written to <out-dir>:
     llmvet_<version>_<arch>        the executable extracted from that snap
     SHA256SUMS                     sha256 over everything above
 
-Because Launchpad builds are asynchronous, the target version may not be in
-the store yet (or only some architectures may be ready). The script polls
-until every discovered architecture is present at the target version, or the
-timeout elapses; on timeout it still succeeds as long as every *required*
-architecture is present.
+Because the build is asynchronous, the target version may not be in the
+store yet (or only some architectures may be ready). The script polls
+until every requested architecture is present at the target version, or
+fails when the timeout elapses.
 
 No third-party dependencies: standard library + the `unsquashfs` binary.
 """
@@ -303,11 +302,13 @@ def main() -> int:
             f.write(f"{sha256(path)}  {os.path.basename(path)}\n")
     log(f"wrote {sums_path} ({len(produced)} files)")
 
-    # Emit the arch list for the workflow (via GITHUB_OUTPUT if present).
+    # Emit the builds for the workflow (via GITHUB_OUTPUT if present).
     gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out:
         with open(gh_out, "a") as f:
             f.write(f"arches={','.join(sorted(builds))}\n")
+            revisions = [f"{a}:{builds[a]['revision']}" for a in sorted(builds)]
+            f.write(f"revisions={','.join(revisions)}\n")
 
     return 0
 
