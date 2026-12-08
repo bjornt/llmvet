@@ -33,6 +33,8 @@ type conn struct {
 	lastErr   string
 	// done is closed when the loop ends: nothing reports to stderr after it.
 	done chan struct{}
+	// every is how often the stack is checked for a change.
+	every time.Duration
 }
 
 // wakeUp ends the outstanding poll, so the next one leaves at once.
@@ -103,7 +105,7 @@ func (c *conn) stackChanged(fingerprint string) {
 // away, and gives up after retryFor. It returns no decision when ctx ends.
 func (c *conn) loop(ctx context.Context, retryFor time.Duration) (*daemon.Decision, error) {
 	defer close(c.done)
-	go c.watchStack(ctx, FingerprintEvery)
+	go c.watchStack(ctx, c.every)
 	lost := false
 	var until time.Time
 	for {
@@ -183,10 +185,6 @@ func (c *conn) pollOnce(ctx context.Context) (*daemon.Decision, error) {
 		}
 		return nil, err
 	}
-	c.mu.Lock()
-	c.sent = sent
-	c.mu.Unlock()
-
 	var next []response
 	for _, req := range res.Requests {
 		next = append(next, c.answer(ctx, req))
@@ -229,12 +227,18 @@ func (c *conn) run(ctx context.Context, req requestWire) (json.RawMessage, error
 		if err != nil {
 			return nil, err
 		}
+		// The answer is encoded before the signature check runs: the
+		// check changes the stack.
+		raw, err := json.Marshal(struct {
+			Stack *review.Stack `json:"stack"`
+		}{Stack: st})
+		if err != nil {
+			return nil, err
+		}
 		// Signatures are checked in the background: they are slow, and
 		// the UI shows them as pending until the check finishes.
 		go c.checkSignatures(ctx, st)
-		return json.Marshal(struct {
-			Stack *review.Stack `json:"stack"`
-		}{Stack: st})
+		return raw, nil
 	case "history":
 		var args struct {
 			Before string `json:"before"`

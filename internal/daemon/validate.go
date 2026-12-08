@@ -21,6 +21,7 @@ const (
 	MaxBody         = 64 << 10
 	MaxHostLabel    = 64 // characters
 	MaxFilesPerView = 20000
+	MaxHunksPerFile = 100000
 	MaxCommits      = 10000
 	MaxLabel        = 2048
 )
@@ -110,6 +111,13 @@ func validateStack(st *review.Stack, hashLen int) error {
 	if err := validateCommits(st.Commits, hashLen, MaxCommits); err != nil {
 		return err
 	}
+	if st.Uncommitted != nil {
+		for _, l := range []review.LayerStats{st.Uncommitted.Staged, st.Uncommitted.Unstaged} {
+			if l.Files < 0 || l.Added < 0 || l.Deleted < 0 || l.Untracked < 0 {
+				return errors.New("negative stats in the uncommitted layers")
+			}
+		}
+	}
 	if st.Base != nil {
 		one := []review.Commit{*st.Base}
 		if err := validateCommits(one, hashLen, 1); err != nil {
@@ -163,6 +171,11 @@ func validateDiff(vd *review.ViewDiff, hashLen int, want review.View) error {
 	}
 	if vd.ETag == "" || len(vd.ETag) > 256 {
 		return errors.New("missing etag")
+	}
+	// Only the daemon sets these.
+	vd.Truncated = false
+	if vd.Commits < 0 {
+		return errors.New("negative commit count")
 	}
 	vd.Label, vd.Description = cut(vd.Label, MaxLabel), cut(vd.Description, MaxLabel)
 	for _, w := range vd.Warnings {
@@ -223,10 +236,13 @@ func validateFile(f *diff.File, hashLen int) error {
 	if f.Size < 0 {
 		return errors.New("negative size")
 	}
-	f.Hunks = f.Hunks[:min(len(f.Hunks), 100000)]
+	if len(f.Hunks) > MaxHunksPerFile {
+		return fmt.Errorf("%d hunks, more than %d", len(f.Hunks), MaxHunksPerFile)
+	}
 	var prevOld, prevNew int
 	for i := range f.Hunks {
 		h := &f.Hunks[i]
+		h.Section = cut(h.Section, MaxLabel)
 		if err := validateHunk(h, &prevOld, &prevNew); err != nil {
 			return fmt.Errorf("hunk %d: %w", i, err)
 		}

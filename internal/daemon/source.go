@@ -41,6 +41,13 @@ func (s *RemoteSource) Stack(ctx context.Context) (*review.Stack, error) {
 		d.mu.Unlock()
 		return st, nil
 	}
+	if r.Stack != nil && r.State != StateOpen {
+		// The client is away: answer from the cache and say so.
+		st := cloneStack(r.Stack)
+		st.Stale = true
+		d.mu.Unlock()
+		return st, nil
+	}
 	gen := r.stackGen
 	d.mu.Unlock()
 	var res StackResult
@@ -111,10 +118,13 @@ func (s *RemoteSource) Diff(ctx context.Context, v review.View, opts review.Diff
 	}
 	c := r.src
 	key := diffKey(v, opts)
-	if v.Kind == review.ViewCommits {
-		if vd := c.diffByView(key); vd != nil {
-			return vd, nil
-		}
+	// A cached view serves until the client reports a change; commits
+	// views never change.
+	if vd := c.diffByView(key); vd != nil {
+		d.mu.Lock()
+		vd.Stale = r.State != StateOpen
+		d.mu.Unlock()
+		return vd, nil
 	}
 	var res DiffResult
 	if err := d.ask(ctx, r, "diff", diffArgs{View: v.String(), Context: opts.Context, Whitespace: opts.Whitespace}, &res); err != nil {
@@ -265,6 +275,7 @@ type cache struct {
 	blobs   map[string]*cacheEntry
 	pinned  map[string]bool
 	bytes   int64
+	quota   int64      // the cap for this cache; cacheQuota unless a test lowers it
 	lru     *list.List // entries, least recently used first
 	storage *store
 	review  string
@@ -273,7 +284,7 @@ type cache struct {
 func newCache(hashLen int, pinned []string) *cache {
 	c := &cache{
 		diffs: map[string]*cacheEntry{}, byETag: map[string]*cacheEntry{}, blobs: map[string]*cacheEntry{},
-		pinned: map[string]bool{}, lru: list.New(),
+		pinned: map[string]bool{}, lru: list.New(), quota: cacheQuota,
 	}
 	for _, id := range pinned {
 		if isID(id, hashLen) {
@@ -361,22 +372,23 @@ func (c *cache) putBlob(id string, b []byte) {
 
 // pin marks a blob as kept for a comment: persisted, never evicted.
 func (c *cache) pin(id string, b []byte) error {
-	c.mu.Lock()
-	c.pinned[id] = true
-	c.mu.Unlock()
+	c.putBlob(id, b)
 	if c.storage != nil {
 		if err := c.storage.putBlob(c.review, id, b); err != nil {
 			return err
 		}
 	}
-	c.putBlob(id, b)
+	// Pinned once stored: a pin the daemon couldn't keep is no pin.
+	c.mu.Lock()
+	c.pinned[id] = true
+	c.mu.Unlock()
 	return nil
 }
 
 func (c *cache) add(e *cacheEntry) {
 	e.elem = c.lru.PushBack(e)
 	c.bytes += entrySize(e)
-	for c.bytes > cacheQuota {
+	for c.bytes > c.quota {
 		front := c.lru.Front()
 		if front == e.elem || front == nil {
 			// Nothing older is evictable; the entry just added stays.

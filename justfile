@@ -34,6 +34,7 @@ demo-data:
 
 test:
     go test ./...
+    cd {{share_dir}} && npm test
 
 # Depends on `web` the same way `build` does.
 

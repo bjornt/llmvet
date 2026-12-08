@@ -257,8 +257,12 @@ func (s *mcpServer) startReview(parentCtx context.Context) toolCallResult {
 	session, err := client.Start(ctx, client.Options{Version: s.version}, nil)
 	if err != nil {
 		cancel()
+		text := fmt.Sprintf("Failed to start the review: %v", err)
+		if msg, ok := client.Unreachable("", err); ok {
+			text = msg
+		}
 		return toolCallResult{
-			Content: []contentBlock{{Type: "text", Text: fmt.Sprintf("Failed to start the review: %v", err)}},
+			Content: []contentBlock{{Type: "text", Text: text}},
 			IsError: true,
 		}
 	}
@@ -294,11 +298,18 @@ func (s *mcpServer) waitForReview(ctx context.Context, progressToken json.RawMes
 			Message:       fmt.Sprintf("Review open at %s", p.url),
 		})
 	}
+	// The watcher ends the review if the agent cancels the call; it
+	// stops with the call itself.
+	watchDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		p.session.Abort()
+		select {
+		case <-ctx.Done():
+			p.session.Abort()
+		case <-watchDone:
+		}
 	}()
 	res := p.session.Wait()
+	close(watchDone)
 	s.mu.Lock()
 	if s.pending == p {
 		s.pending = nil

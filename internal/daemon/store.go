@@ -160,17 +160,31 @@ func (s *store) loadAll() ([]*Review, error) {
 }
 
 // save writes a review's record.
+// save writes a review's record. A record over the load limit is refused:
+// it could never be read back, and would fail every later start.
 func (s *store) save(r *Review) error {
 	b, err := json.Marshal(r.record())
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(s.reviewPath(r.ID), append(b, '\n'), 0o600)
+	b = append(b, '\n')
+	if len(b) > maxRecordBytes {
+		return fmt.Errorf("record of %d bytes is over the %d byte limit", len(b), maxRecordBytes)
+	}
+	return writeFileAtomic(s.reviewPath(r.ID), b, 0o600)
 }
 
 // putBlob stores a blob once the daemon has verified its id.
 func (s *store) putBlob(id, oid string, content []byte) error {
 	return writeFileAtomic(s.blobPath(id, oid), content, 0o600)
+}
+
+// remove deletes a review's directory.
+func (s *store) remove(id string) error {
+	if !isGeneratedID(id) {
+		return fmt.Errorf("not a review id: %q", id)
+	}
+	return os.RemoveAll(filepath.Join(s.reviewsDir(), id))
 }
 
 // getBlob returns a pinned blob.

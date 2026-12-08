@@ -28,12 +28,22 @@ func startReview(t *testing.T, h *llmvettest.Harness, o client.Options, ctx cont
 	go func() {
 		ch <- outcome{code: client.Run(ctx, o, []string{"main.."}), stdout: out.String(), stderr: errOut.String()}
 	}()
+	known := map[string]bool{}
+	var before []map[string]any
+	h.API("GET", "/api/reviews", "", &before)
+	for _, r := range before {
+		known[r["id"].(string)] = true
+	}
 	var id string
 	for range 200 {
 		var list []map[string]any
 		h.API("GET", "/api/reviews", "", &list)
-		if len(list) > 0 {
-			id = list[0]["id"].(string)
+		for _, r := range list {
+			if !known[r["id"].(string)] {
+				id = r["id"].(string)
+			}
+		}
+		if id != "" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -225,11 +235,23 @@ func TestDiscard(t *testing.T) {
 	defer h.Stop()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	id, ch := startReview(t, h, client.Options{}, ctx)
-	finish(t, h, id, "discard")
-	o := wait(t, ch)
-	if o.code != 130 || o.stdout != "" {
-		t.Fatalf("outcome = %d, stdout %q", o.code, o.stdout)
+	for _, tc := range []struct {
+		json bool
+	}{{false}, {true}} {
+		id, ch := startReview(t, h, client.Options{JSON: tc.json}, ctx)
+		finish(t, h, id, "discard")
+		o := wait(t, ch)
+		if tc.json {
+			var report struct{ Decision, Text string }
+			if err := json.Unmarshal([]byte(o.stdout), &report); err != nil || report.Decision != "discard" || report.Text != "" {
+				t.Errorf("discard --json = %q (decision %q, text %q, err %v)", o.stdout, report.Decision, report.Text, err)
+			}
+		} else if o.stdout != "" {
+			t.Errorf("discard without --json printed %q", o.stdout)
+		}
+		if o.code != 130 {
+			t.Errorf("exit code = %d, want 130", o.code)
+		}
 	}
 }
 

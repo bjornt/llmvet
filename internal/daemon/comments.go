@@ -377,7 +377,7 @@ func (d *Daemon) Finish(r *Review, kind string) (*Decision, error) {
 
 	var dec *Decision
 	if kind == prompt.DecisionDiscard {
-		dec = &Decision{Kind: kind}
+		dec = d.discardDecision(r)
 	} else {
 		text, js, err := d.prompt(r, kind)
 		if err != nil {
@@ -406,6 +406,19 @@ func (d *Daemon) Finish(r *Review, kind string) (*Decision, error) {
 	return dec, nil
 }
 
+// discardDecision is the decision of a discarded review: no text, and the
+// report of 6.4 with decision discard.
+func (d *Daemon) discardDecision(r *Review) *Decision {
+	// The caller holds d.mu.
+	in := d.promptInput(r, prompt.DecisionDiscard, cloneStack(r.Stack), d.commentsLocked(r))
+	in.Scope.Unknown = in.Scope.Requested != "" && in.Scope.Head == ""
+	js, err := prompt.JSON(in, r.ID, r.URL)
+	if err != nil {
+		js = []byte(`{"decision":"discard"}`)
+	}
+	return &Decision{Kind: prompt.DecisionDiscard, JSON: js}
+}
+
 // prompt builds the text and the JSON of a review's decision.
 func (d *Daemon) prompt(r *Review, kind string) (string, []byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), RequestTimeout)
@@ -430,11 +443,7 @@ func (d *Daemon) prompt(r *Review, kind string) (string, []byte, error) {
 	d.mu.Lock()
 	r.refreshLabels(comments, stack)
 	d.mu.Unlock()
-	for _, c := range comments {
-		if c.View != nil {
-			c.Outdated = d.outdated(ctx, src, r, c)
-		}
-	}
+	d.refreshOutdated(ctx, src, r, comments)
 	in := d.promptInput(r, kind, stack, comments)
 	in.Scope.Unknown = unknown && stack == nil
 	js, err := prompt.JSON(in, r.ID, r.URL)
@@ -473,6 +482,44 @@ func (d *Daemon) promptInput(r *Review, kind string, st *review.Stack, comments 
 		in.Comments = append(in.Comments, pc)
 	}
 	return in
+}
+
+// refreshOutdated computes which comments their view no longer shows, and
+// stores a change on the comment for the panel, bumping comments_version.
+// comments are clones of the review's comments; each is updated in place.
+func (d *Daemon) refreshOutdated(ctx context.Context, src review.Source, r *Review, comments []*Comment) {
+	if comments == nil {
+		d.mu.Lock()
+		if r.State == StateFinished || r.State == StateAborted {
+			d.mu.Unlock()
+			return
+		}
+		comments = d.commentsLocked(r)
+		d.mu.Unlock()
+	}
+	for _, c := range comments {
+		if c.View != nil {
+			c.Outdated = d.outdated(ctx, src, r, c)
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	byID := make(map[string]bool, len(comments))
+	for _, c := range comments {
+		byID[c.ID] = c.Outdated
+	}
+	changed := false
+	for _, live := range r.Comments {
+		if out, ok := byID[live.ID]; ok && out != live.Outdated {
+			live.Outdated = out
+			changed = true
+		}
+	}
+	if changed {
+		r.CommentsVersion++
+		r.bump()
+		d.persist(r)
+	}
 }
 
 // outdated reports whether a comment's own view no longer shows the lines

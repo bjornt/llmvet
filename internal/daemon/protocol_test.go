@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -211,10 +213,10 @@ func (c *fakeClient) ask(call func()) {
 
 // newFake registers a review with a fake client and source.
 func newFake(t *testing.T) (*fakeClient, *fakeSource) {
-	h := llmvettest.Start(t, llmvettest.Options{PollWait: 20 * time.Millisecond})
+	h := llmvettest.Start(t, llmvettest.Options{PollWait: 20 * time.Millisecond, DisconnectAfter: 300 * time.Millisecond})
 	t.Cleanup(h.Stop)
 	reg := register(t, h, h.Client, "main..")
-	src := &fakeSource{stack: &review.Stack{Head: id('3'), Branch: "main", Commits: []review.Commit{{SHA: id('3'), Short: "3333333", Subject: "Subject"}}}, diffs: map[review.View]*review.ViewDiff{}, blobs: map[string][]byte{}}
+	src := &fakeSource{stack: &review.Stack{Head: id('3'), Branch: "main", Commits: []review.Commit{{SHA: id('3'), Short: "3333333", Subject: "Subject", Signature: review.Signature{Status: review.SigNone}}}}, diffs: map[review.View]*review.ViewDiff{}, blobs: map[string][]byte{}}
 	v := review.View{Kind: review.ViewStaged}
 	src.diffs[v] = textDiff(v, "a.txt", []diff.Line{
 		{Type: "context", Old: new(1), New: new(1), Content: "one"},
@@ -501,5 +503,434 @@ func TestConcurrentUse(t *testing.T) {
 	h.API("GET", "/api/reviews", "", &list)
 	if len(list) != len(ids) {
 		t.Errorf("reviews = %d, want %d", len(list), len(ids))
+	}
+}
+
+// TestCachedViewsWhileDisconnected: a view loaded while the client was
+// polling is answered from the cache, marked stale, once the client is
+// away; a view never loaded then answers 503.
+func TestCachedViewsWhileDisconnected(t *testing.T) {
+	c, _ := newFake(t)
+	r := mustReview(t, c)
+	var vd *review.ViewDiff
+	var st *review.Stack
+	var err error
+	c.ask(func() { st, err = c.h.Daemon().Source(r).Stack(context.Background()) })
+	c.ask(func() {
+		vd, err = c.h.Daemon().Source(r).Diff(context.Background(), review.View{Kind: review.ViewStaged}, review.DiffOptions{Context: 3})
+	})
+	if err != nil || vd == nil || st == nil || st.Stale {
+		t.Fatalf("loaded while connected: stack %v stale %v, diff %v, err %v", st != nil, st != nil && st.Stale, vd != nil, err)
+	}
+	// The fake client stops polling: the daemon gives it up.
+	for range 50 {
+		if c.h.Daemon().Summary(r).State == daemon.StateDisconnected {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if state := c.h.Daemon().Summary(r).State; state != daemon.StateDisconnected {
+		t.Fatalf("state = %s, want disconnected", state)
+	}
+	// No poll may follow, as each one reconnects the review: the checks
+	// go through the UI API, which doesn't poll the client.
+	var body map[string]any
+	if rec := c.h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &body); rec.Code != 200 || body["stale"] != true {
+		t.Errorf("staged view after disconnect: status %d, stale %v", rec.Code, body["stale"])
+	}
+	if rec := c.h.API("GET", "/api/reviews/"+c.id+"/stack", "", &body); rec.Code != 200 || body["stale"] != true {
+		t.Errorf("stack after disconnect: status %d, stale %v", rec.Code, body["stale"])
+	}
+	if rec := c.h.API("GET", "/api/reviews/"+c.id+"/view?v=unstaged", "", nil); rec.Code != 503 {
+		t.Errorf("never-loaded view after disconnect: status %d, want 503", rec.Code)
+	}
+
+}
+
+// TestFinishAnswersTheDecision: finish answers the UI's Decision for every
+// outcome: kind, text and the --json report.
+func TestFinishAnswersTheDecision(t *testing.T) {
+	c, _ := newFake(t)
+	var dec struct {
+		Kind string          `json:"kind"`
+		Text string          `json:"text"`
+		JSON json.RawMessage `json:"json"`
+	}
+	r := mustReview(t, c)
+	c.ask(func() { _, _ = c.h.Daemon().Source(r).Stack(context.Background()) })
+	c.h.API("POST", "/api/reviews/"+c.id+"/comments", `{"body":"A note."}`, nil)
+	if rec := c.h.API("POST", "/api/reviews/"+c.id+"/finish", `{"decision":"submit"}`, &dec); rec.Code != 200 || dec.Kind != "submit" || dec.Text == "" {
+		t.Fatalf("submit: status %d, %+v", rec.Code, dec)
+	}
+	if !strings.Contains(dec.Text, "> A note.") || len(dec.JSON) == 0 {
+		t.Errorf("submit text = %q, json %s", dec.Text, dec.JSON)
+	}
+	if rec := c.h.API("POST", "/api/reviews/"+c.id+"/finish", `{"decision":"submit"}`, nil); rec.Code != 409 {
+		t.Errorf("finish twice: %d, want 409", rec.Code)
+	}
+	other := register(t, c.h, c.h.Client, "main..")
+	dec.Kind, dec.Text, dec.JSON = "", "", nil
+	if rec := c.h.API("POST", "/api/reviews/"+other.ReviewID+"/finish", `{"decision":"discard"}`, &dec); rec.Code != 200 || dec.Kind != "discard" || dec.Text != "" || len(dec.JSON) == 0 {
+		t.Fatalf("discard: status %d, %+v", rec.Code, dec)
+	}
+	var report struct{ Decision, Text string }
+	if err := json.Unmarshal(dec.JSON, &report); err != nil || report.Decision != "discard" || report.Text != "" {
+		t.Errorf("discard report = %s (%v)", dec.JSON, err)
+	}
+	if rec := c.h.API("POST", "/api/reviews/"+other.ReviewID+"/finish", `{"decision":"approve"}`, nil); rec.Code != 409 {
+		t.Errorf("finish after discard: %d, want 409", rec.Code)
+	}
+}
+
+// tcpRequest sends a client-protocol request over the TCP listener.
+func tcpRequest(t *testing.T, addr, method, path, bearer, body string, out any) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(method, "http://"+addr+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		b, _ := io.ReadAll(resp.Body)
+		json.Unmarshal(b, out)
+	}
+	return resp
+}
+
+func writeTokens(t *testing.T, h *llmvettest.Harness, tokens map[string]daemon.TokenRecord) {
+	t.Helper()
+	if err := daemon.WriteTokens(daemon.TokenPath(h.Dir), tokens); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var registerBody = func() []byte {
+	b, _ := json.Marshal(map[string]any{"protocol": 1, "client_version": "t", "hash_len": hashLen})
+	return b
+}()
+
+// TestTCPTokens: a token names a credential with its trust flag; an
+// unknown token is refused; a revoked token stops working and its reviews
+// become disconnected with their keys dead and their comments kept.
+func TestTCPTokens(t *testing.T) {
+	h := llmvettest.Start(t, llmvettest.Options{ClientTCP: true, PollWait: 20 * time.Millisecond})
+	defer h.Stop()
+	addr := h.Daemon().ClientTCPAddr()
+	if addr == "" {
+		t.Fatal("no TCP listener")
+	}
+	const good, bad = "llmvet_good0000000000000000000000000000", "llmvet_bad00000000000000000000000000000"
+	writeTokens(t, h, map[string]daemon.TokenRecord{
+		"ci":      {Hash: daemon.HashToken(good)},
+		"sandbox": {Hash: daemon.HashToken(bad), Untrusted: true},
+	})
+	var ci, sb registration
+	if resp := tcpRequest(t, addr, "POST", "/v1/reviews", good, string(registerBody), &ci); resp.StatusCode != 201 {
+		t.Fatalf("trusted token: %d", resp.StatusCode)
+	}
+	if resp := tcpRequest(t, addr, "POST", "/v1/reviews", bad, string(registerBody), &sb); resp.StatusCode != 201 {
+		t.Fatalf("untrusted token: %d", resp.StatusCode)
+	}
+	if resp := tcpRequest(t, addr, "POST", "/v1/reviews", "llmvet_nope", string(registerBody), nil); resp.StatusCode != 403 {
+		t.Errorf("unknown token: %d, want 403", resp.StatusCode)
+	}
+	var list []map[string]any
+	h.API("GET", "/api/reviews", "", &list)
+	trusted := map[string]bool{}
+	for _, r := range list {
+		trusted[r["id"].(string)] = r["trusted"].(bool)
+	}
+	if !trusted[ci.ReviewID] || trusted[sb.ReviewID] {
+		t.Errorf("trusted = %v, want the trusted token's review trusted and the other not", trusted)
+	}
+	// A comment on the trusted review, then revoke the token.
+	h.API("POST", "/api/reviews/"+ci.ReviewID+"/comments", `{"body":"Keep me."}`, nil)
+	if resp := tcpRequest(t, addr, "POST", "/v1/reviews/"+ci.ReviewID+"/poll", ci.ClientKey, `{}`, nil); resp.StatusCode != 200 {
+		t.Fatalf("poll before the revoke: %d", resp.StatusCode)
+	}
+	// The file's mtime must move for the daemon to reload it.
+	time.Sleep(10 * time.Millisecond)
+	writeTokens(t, h, map[string]daemon.TokenRecord{"sandbox": {Hash: daemon.HashToken(bad), Untrusted: true}})
+	if resp := tcpRequest(t, addr, "POST", "/v1/reviews", good, string(registerBody), nil); resp.StatusCode != 403 {
+		t.Errorf("revoked token: %d, want 403", resp.StatusCode)
+	}
+	var s map[string]any
+	h.API("GET", "/api/reviews/"+ci.ReviewID, "", &s)
+	if s["state"] != "disconnected" {
+		t.Errorf("state after the revoke = %v, want disconnected", s["state"])
+	}
+	if resp := tcpRequest(t, addr, "POST", "/v1/reviews/"+ci.ReviewID+"/poll", ci.ClientKey, `{}`, nil); resp.StatusCode != 404 {
+		t.Errorf("poll with a dead key: %d, want 404", resp.StatusCode)
+	}
+	var comments []map[string]any
+	h.API("GET", "/api/reviews/"+ci.ReviewID+"/comments", "", &comments)
+	if len(comments) != 1 || comments[0]["body"] != "Keep me." {
+		t.Errorf("comments after the revoke = %v", comments)
+	}
+	// The other token's review is untouched.
+	h.API("GET", "/api/reviews/"+sb.ReviewID, "", &s)
+	if s["state"] != "open" {
+		t.Errorf("the other review's state = %v", s["state"])
+	}
+}
+
+// TestTCPTokensConcurrent: token use and token-file changes at once never
+// mix a half-loaded table.
+func TestTCPTokensConcurrent(t *testing.T) {
+	h := llmvettest.Start(t, llmvettest.Options{ClientTCP: true})
+	defer h.Stop()
+	addr := h.Daemon().ClientTCPAddr()
+	tokens := map[string]daemon.TokenRecord{}
+	secrets := map[string]string{}
+	for i := range 6 {
+		secret := fmt.Sprintf("llmvet_%072d", i)
+		secrets[fmt.Sprint(i)] = secret
+		tokens[fmt.Sprint(i)] = daemon.TokenRecord{Hash: daemon.HashToken(secret)}
+	}
+	writeTokens(t, h, tokens)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for n := range 20 {
+				secret := secrets[fmt.Sprint((i+n)%6)]
+				resp := tcpRequest(t, addr, "POST", "/v1/reviews", secret, string(registerBody), nil)
+				// 201 for a token the file holds, 403 for one it dropped,
+				// 429 once the credential's quota is reached.
+				if resp.StatusCode != 201 && resp.StatusCode != 403 && resp.StatusCode != 429 {
+					t.Errorf("status %d with a token that exists or did", resp.StatusCode)
+				}
+			}
+		}(i)
+	}
+	for n := range 20 {
+		kept := map[string]daemon.TokenRecord{}
+		for name, rec := range tokens {
+			if name != "3" || n%2 == 1 {
+				kept[name] = rec
+			}
+		}
+		writeTokens(t, h, kept)
+		time.Sleep(2 * time.Millisecond)
+	}
+	wg.Wait()
+}
+
+// TestSlowBodyIsCutOff: a client that dribbles a request body is cut off
+// by the read timeout, and the daemon keeps serving.
+func TestSlowBodyIsCutOff(t *testing.T) {
+	h := llmvettest.Start(t, llmvettest.Options{ReadTimeout: 300 * time.Millisecond})
+	defer h.Stop()
+	c, err := net.Dial("unix", h.Client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Write([]byte("POST /v1/reviews HTTP/1.1\r\nHost: llmvet\r\nContent-Length: 100\r\n\r\n"))
+	start := time.Now()
+	for range 60 {
+		if _, err := c.Write([]byte("a")); err != nil {
+			break
+		}
+		buf := make([]byte, 512)
+		if n, err := c.Read(buf); n > 0 || err != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("the slow body was tolerated for %s", elapsed)
+	}
+	var reg struct {
+		ReviewID string `json:"review_id"`
+	}
+	if resp := h.SocketRequest(h.Client, "POST", "/v1/reviews", "", `{"protocol":1,"client_version":"t","hash_len":40}`, &reg); resp.StatusCode != 201 {
+		t.Errorf("register after the slow body: %d", resp.StatusCode)
+	}
+}
+
+// TestConnectionCap: a listener holds at most its cap of connections; over
+// it, further ones are closed at once, and service resumes when the
+// held ones go away.
+func TestConnectionCap(t *testing.T) {
+	h := llmvettest.Start(t, llmvettest.Options{MaxConnections: 2, ReadTimeout: 5 * time.Second})
+	defer h.Stop()
+	var held []net.Conn
+	for range 2 {
+		c, err := net.Dial("unix", h.Client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, c)
+	}
+	extra, err := net.Dial("unix", h.Client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer extra.Close()
+	_ = err
+	extra.SetDeadline(time.Now().Add(3 * time.Second))
+	extra.Write([]byte("POST /v1/reviews HTTP/1.1\r\nHost: llmvet\r\nContent-Length: 0\r\n\r\n"))
+	buf := make([]byte, 512)
+	if n, _ := extra.Read(buf); n > 0 {
+		t.Fatalf("a connection over the cap was served: %q", buf[:n])
+	}
+	for _, c := range held {
+		_ = c.Close()
+	}
+	time.Sleep(50 * time.Millisecond)
+	var reg struct {
+		ReviewID string `json:"review_id"`
+	}
+	if resp := h.SocketRequest(h.Client, "POST", "/v1/reviews", "", `{"protocol":1,"client_version":"t","hash_len":40}`, &reg); resp.StatusCode != 201 {
+		t.Errorf("register after the held connections closed: %d", resp.StatusCode)
+	}
+}
+
+// TestBadViewAndHistoryParametersAnswer400: malformed options are the
+// caller's error, not the server's.
+func TestBadViewAndHistoryParametersAnswer400(t *testing.T) {
+	c, _ := newFake(t)
+	for _, q := range []string{"context=x", "context=-1", "context=51", "whitespace=all"} {
+		if rec := c.h.API("GET", "/api/reviews/"+c.id+"/view?v=staged&"+q, "", nil); rec.Code != 400 {
+			t.Errorf("view with %s: %d, want 400", q, rec.Code)
+		}
+	}
+	for _, q := range []string{"limit=0", "limit=x", "limit=201", "before=zz"} {
+		if rec := c.h.API("GET", "/api/reviews/"+c.id+"/history?"+q, "", nil); rec.Code != 400 {
+			t.Errorf("history with %s: %d, want 400", q, rec.Code)
+		}
+	}
+}
+
+// TestStrictBodies: a request body with an unknown field or trailing data
+// is refused, on both the register and the poll path, and a client's
+// answer with an unknown field is refused as a view error. A register body
+// over 64 KiB is refused.
+func TestStrictBodies(t *testing.T) {
+	c, src := newFake(t)
+	bad := func(body string) func(string) *http.Response {
+		return func(path string) *http.Response { return nil }
+	}
+	_ = bad
+	for _, body := range []string{
+		`{"protocol":1,"client_version":"t","hash_len":40,"extra":1}`,
+		`{"protocol":1,"client_version":"t","hash_len":40} {}`,
+	} {
+		if resp := c.h.SocketRequest(c.h.Client, "POST", "/v1/reviews", "", body, nil); resp.StatusCode != 400 {
+			t.Errorf("register with %q: %d, want 400", body, resp.StatusCode)
+		}
+	}
+	big := `{"protocol":1,"client_version":"` + strings.Repeat("x", 65536) + `","hash_len":40}`
+	if resp := c.h.SocketRequest(c.h.Client, "POST", "/v1/reviews", "", big, nil); resp.StatusCode != 413 {
+		t.Errorf("register over 64 KiB: %d, want 413", resp.StatusCode)
+	}
+	for _, body := range []string{`{"unknown":1}`, `{"responses":[]} {}`} {
+		if resp := c.h.SocketRequest(c.h.Client, "POST", "/v1/reviews/"+c.id+"/poll", c.key, body, nil); resp.StatusCode != 400 {
+			t.Errorf("poll with %q: %d, want 400", body, resp.StatusCode)
+		}
+	}
+	// A client's answer with an unknown field is refused.
+	c.hook = func(op string, req daemon.RequestWire) (json.RawMessage, *daemon.WireError) {
+		var vd *review.ViewDiff
+		if op == "diff" {
+			vd = src.diffs[review.View{Kind: review.ViewStaged}]
+			b, _ := json.Marshal(struct {
+				Diff  *review.ViewDiff `json:"diff"`
+				Extra int              `json:"extra"`
+			}{Diff: vd, Extra: 1})
+			return b, nil
+		}
+		return json.RawMessage(mustJSON(c.answer(op, req.Args))), nil
+	}
+	r := mustReview(t, c)
+	var err error
+	c.ask(func() {
+		_, err = c.h.Daemon().Source(r).Diff(context.Background(), review.View{Kind: review.ViewStaged}, review.DiffOptions{Context: 3})
+	})
+	var we *daemon.WireError
+	if !errors.As(err, &we) || we.Code != "invalid_response" {
+		t.Errorf("an answer with an unknown field: %v, want invalid_response", err)
+	}
+	c.hook = nil
+}
+
+// TestLoginCodesNeedATrustedCredential: a client on the sandbox socket
+// can't mint a login code.
+func TestLoginCodesNeedATrustedCredential(t *testing.T) {
+	c, _ := newFake(t)
+	if resp := c.h.SocketRequest(c.h.Sandbox, "POST", "/v1/login-code", "", "", nil); resp.StatusCode != 403 {
+		t.Errorf("login code from the sandbox socket: %d, want 403", resp.StatusCode)
+	}
+	var out struct{ Code string }
+	if resp := c.h.SocketRequest(c.h.Client, "POST", "/v1/login-code", "", "", &out); resp.StatusCode != 200 || out.Code == "" {
+		t.Errorf("login code from the host socket: %d, %q", resp.StatusCode, out.Code)
+	}
+	// The code is one-time.
+	if _, ok := c.h.Daemon().LoginCode(out.Code); !ok {
+		t.Fatal("the login code was refused")
+	}
+	if _, ok := c.h.Daemon().LoginCode(out.Code); ok {
+		t.Error("a login code was accepted twice")
+	}
+}
+
+// TestStackChangedPipeline: a stack_changed event moves the fingerprint
+// into the summary, marks the stack dirty and drops the cached views, so
+// the next request asks the client; If-None-Match answers 304 for an
+// unchanged view.
+func TestStackChangedPipeline(t *testing.T) {
+	c, src := newFake(t)
+	r := mustReview(t, c)
+	c.ask(func() { _, _ = c.h.Daemon().Source(r).Stack(context.Background()) })
+	c.ask(func() {
+		_, _ = c.h.Daemon().Source(r).Diff(context.Background(), review.View{Kind: review.ViewStaged}, review.DiffOptions{Context: 3})
+	})
+	var vd map[string]any
+	h := c.h
+	h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd)
+	etag := vd["etag"].(string)
+	if rec := h.RequestWith("GET", "/api/reviews/"+c.id+"/view?v=staged", "", map[string]string{"Cookie": h.Cookie(), "If-None-Match": etag}, nil); rec.Code != 304 {
+		t.Errorf("view with the current ETag: %d, want 304", rec.Code)
+	}
+	fp := strings.Repeat("f", 64)
+	c.h.SocketRequest(c.h.Client, "POST", "/v1/reviews/"+c.id+"/poll", c.key, `{"events":[{"type":"stack_changed","fingerprint":"`+fp+`"}]}`, nil)
+	var s map[string]any
+	h.API("GET", "/api/reviews/"+c.id, "", &s)
+	if s["fingerprint"] != fp {
+		t.Errorf("fingerprint = %v, want %s", s["fingerprint"], fp)
+	}
+	if s["stack_version"] != float64(1) {
+		t.Errorf("stack_version = %v before a refetch", s["stack_version"])
+	}
+	// The cached view is gone: the daemon asks the client again. Answer
+	// with a new diff and check it's served.
+	changed := textDiff(review.View{Kind: review.ViewStaged}, "a.txt", []diff.Line{{Type: "insert", New: new(1), Content: "new"}})
+	changed.ETag = `"changed"`
+	src.diffs[review.View{Kind: review.ViewStaged}] = changed
+	c.ask(func() {
+		_, _ = c.h.Daemon().Source(r).Diff(context.Background(), review.View{Kind: review.ViewStaged}, review.DiffOptions{Context: 3})
+	})
+	h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd)
+	if vd["etag"] != `"changed"` {
+		t.Errorf("view after the change = %v, want the new diff", vd["etag"])
+	}
+	if rec := h.RequestWith("GET", "/api/reviews/"+c.id+"/view?v=staged", "", map[string]string{"Cookie": h.Cookie(), "If-None-Match": etag}, nil); rec.Code != 200 {
+		t.Errorf("view with an old ETag: %d, want 200", rec.Code)
+	}
+	// A fresh stack fetch picks up the fingerprint and bumps the version.
+	src.stack.Fingerprint = fp
+	c.ask(func() { _, _ = c.h.Daemon().Source(r).Stack(context.Background()) })
+	h.API("GET", "/api/reviews/"+c.id, "", &s)
+	if s["stack_version"] != float64(2) {
+		t.Errorf("stack_version = %v after a refetch, want 2", s["stack_version"])
 	}
 }

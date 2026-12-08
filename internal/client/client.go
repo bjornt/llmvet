@@ -34,9 +34,6 @@ const (
 	// away.
 	RetryEvery = 2 * time.Second
 	RetryFor   = 10 * time.Minute
-	// PollPause is how long a client whose poll returned waits before
-	// the next, so a client with nothing to deliver doesn't spin.
-	PollPause = 100 * time.Millisecond
 )
 
 // Options configure a review run.
@@ -172,18 +169,28 @@ func Start(ctx context.Context, opts Options, args []string) (*Session, error) {
 			return nil, errors.New("the repository's object format differs from the review's")
 		}
 	}
-	if closer, ok := src.(io.Closer); ok {
-		defer closer.Close()
+	// The source stays open for as long as the loop reads the repository:
+	// the goroutine that runs it closes it.
+	closeSource := func() {
+		if closer, ok := src.(io.Closer); ok {
+			_ = closer.Close()
+		}
 	}
 	fmt.Fprintf(stderr, "llmvet: review %s open at %s\n", reg.ReviewID, reg.URL)
 	s := &Session{ID: reg.ReviewID, URL: reg.URL, api: api, done: make(chan Result, 1)}
 	if reg.Decision != nil {
+		closeSource()
 		s.done <- Result{Decision: reg.Decision}
 		return s, nil
 	}
-	c := &conn{api: api, id: reg.ReviewID, key: reg.ClientKey, src: src, stderr: stderr, hashLen: hashLen, done: make(chan struct{})}
+	every := opts.FingerprintEvery
+	if every <= 0 {
+		every = FingerprintEvery
+	}
+	c := &conn{api: api, id: reg.ReviewID, key: reg.ClientKey, src: src, stderr: stderr, hashLen: hashLen, done: make(chan struct{}), every: every}
 	s.c, s.key = c, reg.ClientKey
 	go func() {
+		defer closeSource()
 		retryFor := opts.RetryFor
 		if retryFor == 0 {
 			retryFor = RetryFor
@@ -227,10 +234,8 @@ func Run(ctx context.Context, opts Options, args []string) int {
 		stdout = os.Stdout
 	}
 	fail := func(err error) int {
-		var ue *UnreachableError
-		if errors.As(err, &ue) {
-			addr, origin := ServerAddress(opts.Server)
-			fmt.Fprint(stderr, unreachableMessage(addr, origin, ue.err))
+		if msg, ok := Unreachable(opts.Server, err); ok {
+			fmt.Fprint(stderr, msg)
 		} else {
 			fmt.Fprintf(stderr, "llmvet: %v\n", err)
 		}
@@ -277,12 +282,6 @@ func repoName(src review.Source) (string, string) {
 		return g.Dir(), filepath.Base(g.Dir())
 	}
 	return "", "repository"
-}
-
-// usage prints the command line.
-func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: llmvet [--exit-code] [--json] [RANGE]")
-	fmt.Fprintln(w, "       llmvet --review <id>")
 }
 
 // openSource opens the repository and returns its source.
@@ -408,6 +407,20 @@ func (e *APIError) Error() string { return e.Message }
 
 // ErrUnknownReview names a review the daemon doesn't hold.
 var ErrUnknownReview = errors.New("unknown review")
+
+// Unreachable reports err as a daemon that couldn't be reached at server,
+// with the message that names the address, where it came from and how to
+// start the service; ok is false for any other error. server is the
+// address the client was told to use, "" for the environment's or the
+// default.
+func Unreachable(server string, err error) (string, bool) {
+	var ue *UnreachableError
+	if !errors.As(err, &ue) {
+		return "", false
+	}
+	addr, origin := ServerAddress(server)
+	return unreachableMessage(addr, origin, ue.err), true
+}
 
 // unreachableMessage names the address that didn't answer, where it came
 // from, and how to start the service.

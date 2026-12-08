@@ -62,7 +62,6 @@ type Review struct {
 	Created   time.Time
 	Updated   time.Time
 	Finished  time.Time
-	Abandoned bool // client interrupted after a decision, nothing to deliver
 
 	Fingerprint  string
 	StackVersion int
@@ -84,8 +83,6 @@ type Review struct {
 	src *cache
 	// local answers a review the daemon holds itself (the demo).
 	local review.Source
-
-	persisted bool // in the store; the demo is not
 }
 
 // Summary is a review as the UI's polling sees it.
@@ -125,7 +122,7 @@ type ScopeInfo struct {
 	Branch    string `json:"branch,omitempty"`
 }
 
-func (r *Review) summary() Summary {
+func (d *Daemon) summaryOf(r *Review) Summary {
 	s := Summary{
 		ID: r.ID, URL: r.URL, Title: r.Title, Demo: r.Demo, Repo: r.Repo,
 		HostLabel: r.HostLabel, Credential: r.CredentialName, Trusted: r.Trusted,
@@ -138,9 +135,12 @@ func (r *Review) summary() Summary {
 		s.Head = r.Stack.Head
 	}
 	if r.Decision != nil {
-		s.DecisionKind = r.Decision.Kind
-		s.DecisionDelivered = r.Delivered
+		s.DecisionKind, s.DecisionDelivered = r.Decision.Kind, r.Delivered
 	}
+	if r.Stack != nil {
+		s.Head = r.Stack.Head
+	}
+	s.ClientConnected = r.connected(time.Now(), d.disconnectAfter())
 	return s
 }
 
@@ -216,21 +216,24 @@ func (r *Review) fromRecord(rec *record) {
 	r.Comments = rec.Comments
 	r.CommentsVersion = rec.CommentsVersion
 	r.keyHash = rec.KeyHash
-	r.persisted = true
 	r.requests = map[int64]*request{}
 	r.waiters = map[chan struct{}]bool{}
 	r.src = newCache(rec.HashLen, rec.Pinned)
-	r.src.storage, r.src.review = nil, r.ID
+	r.src.review = r.ID
 }
 
 func (r *Review) init(hashLen int) {
 	r.requests = map[int64]*request{}
 	r.waiters = map[chan struct{}]bool{}
 	r.src = newCache(hashLen, nil)
+	r.src.review = r.ID
 }
 
 // connected reports whether the client is polling.
 func (r *Review) connected(now time.Time, after time.Duration) bool {
+	if r.local != nil {
+		return true
+	}
 	return r.State == StateOpen && now.Sub(r.lastPoll) < after
 }
 
@@ -359,20 +362,3 @@ func (d *Daemon) askRaw(ctx context.Context, r *Review, op string, args any) (js
 
 // requestTimeout is how long the daemon waits for an answer.
 func (d *Daemon) requestTimeout() time.Duration { return RequestTimeout }
-
-// deliverable returns the requests a poll takes over, and the decision.
-// The caller holds d.mu.
-func (r *Review) deliverable() ([]*request, *Decision) {
-	var out []*request
-	for _, req := range r.pending {
-		if !req.delivered && !req.abandoned {
-			req.delivered = true
-			out = append(out, req)
-		}
-	}
-	r.pending = r.pending[:0]
-	if r.State == StateFinished || r.State == StateAborted {
-		return out, r.Decision
-	}
-	return out, nil
-}

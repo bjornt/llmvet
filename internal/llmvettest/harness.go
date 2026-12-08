@@ -49,6 +49,11 @@ type Options struct {
 	ClientTCP bool
 	// NoPersist keeps reviews in memory.
 	NoPersist bool
+	// ReadTimeout and MaxConnections bound the client listeners.
+	ReadTimeout    time.Duration
+	MaxConnections int
+	// Retention overrides the configured retention of finished reviews.
+	Retention time.Duration
 }
 
 // Start starts a daemon on a loopback port and two sockets under a
@@ -86,6 +91,7 @@ func (h *Harness) start(cfg daemon.Config, opts Options, ln net.Listener) {
 	d, err := daemon.New(daemon.Options{
 		Config: cfg, ConfigDir: h.Dir, StateDir: h.Dir, UIListener: ln,
 		DisconnectAfter: opts.DisconnectAfter, PollWait: opts.PollWait, NoPersist: opts.NoPersist,
+		ReadTimeout: opts.ReadTimeout, MaxConnections: opts.MaxConnections, Retention: opts.Retention,
 		Log: log.New(io.Discard, "", 0),
 	})
 	if err != nil {

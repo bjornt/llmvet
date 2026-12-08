@@ -60,10 +60,16 @@ func Text(s string) string {
 }
 
 // PathQuoted reports whether Path prints s in Git's C-quoted form: Git
-// quotes a name that holds a control character, a quote or a backslash, and
-// one that isn't valid UTF-8 can't be shown as text.
+// quotes a name that holds a control character (C1 controls included), a
+// quote or a backslash, and one that isn't valid UTF-8 can't be shown as
+// text.
 func PathQuoted(s string) bool {
 	return !utf8.ValidString(s) || strings.ContainsAny(s, "\"\\") || strings.ContainsFunc(s, isControl)
+}
+
+// isControl reports whether r is a C0 control, DEL or a C1 control.
+func isControl(r rune) bool {
+	return r < 0x20 || r == 0x7f || r >= 0x80 && r <= 0x9f
 }
 
 // Path prints a repository path: as it is, or in Git's C-quoted form when
@@ -72,15 +78,28 @@ func Path(s string) string {
 	if !PathQuoted(s) {
 		return s
 	}
+	return quotePath(s)
+}
+
+// quotePath prints s in Git's C-quoted form: each invalid byte and each
+// byte of a C1 control as octal, as Git prints them; other characters
+// as quoteRune escapes them.
+func quotePath(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + 2)
 	b.WriteByte('"')
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && n == 1 {
+		switch {
+		case r == utf8.RuneError && n == 1:
 			// An invalid byte: octal, as Git would print it.
 			fmt.Fprintf(&b, "\\%03o", s[i])
-		} else {
+		case r >= 0x80 && r <= 0x9f:
+			// A C1 control: octal per byte, as Git prints it.
+			for _, c := range s[i : i+n] {
+				fmt.Fprintf(&b, "\\%03o", c)
+			}
+		default:
 			b.WriteString(quoteRune(r))
 		}
 		i += n
@@ -88,8 +107,6 @@ func Path(s string) string {
 	b.WriteByte('"')
 	return b.String()
 }
-
-func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 
 // quoteRune escapes one character as Git's quote_c_style does. Valid UTF-8
 // is kept as it is, so the name stays readable.

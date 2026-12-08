@@ -119,7 +119,7 @@ const LLMVET_UPGRADE_MESSAGE =
  * outcome; the exit code only tells an interrupted run (130 with nothing
  * printed) from a failure.
  */
-function readOutcome(result: LlmvetResult): LlmvetOutcome {
+export function readOutcome(result: LlmvetResult): LlmvetOutcome {
 	if (result.cancelled) return { kind: "aborted" };
 
 	const output = result.stdout.trim();

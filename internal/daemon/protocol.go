@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -289,7 +290,7 @@ func (d *Daemon) handleAbort(w http.ResponseWriter, r *http.Request, id string) 
 	}
 	if rv.State == StateOpen || rv.State == StateDisconnected {
 		rv.State = StateAborted
-		rv.Decision = &Decision{Kind: "discard"}
+		rv.Decision = d.discardDecision(rv)
 		rv.Finished, rv.Updated = time.Now(), time.Now()
 		rv.notify()
 		d.persist(rv)
@@ -355,6 +356,9 @@ func (d *Daemon) deliverLocked(rv *Review, body *pollBody) {
 			rv.src.invalidateUncommitted()
 			rv.bump()
 			d.persist(rv)
+			// The change may have made comments outdated or current
+			// again: work it out and store it, off the poll's way.
+			go d.refreshOutdated(context.Background(), d.Source(rv), rv, nil)
 		}
 	}
 	if body.Ack && rv.Decision != nil && !rv.Delivered {

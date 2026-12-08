@@ -63,6 +63,8 @@ export interface Commit {
 
 export interface Stack {
   fingerprint: string;
+  // Set by the daemon when answered from its cache while the client is away.
+  stale?: boolean;
   head: string;
   branch: string;
   uncommitted?: {
@@ -121,6 +123,8 @@ export interface File {
 
 export interface ViewDiff {
   view: View;
+  // Set by the daemon when answered from its cache while the client is away.
+  stale?: boolean;
   label: string;
   description: string;
   old: Version;

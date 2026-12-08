@@ -206,6 +206,8 @@ func TestHostileText(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	comment(t, h, id, "staged", name, 2, "Which way does this read?")
+	// A C1 control in a comment body: sanitised like a C0 one.
+	comment(t, h, id, strings.TrimSpace(r.Git("rev-parse", "HEAD")), name, 1, "Name check \u0085 \u009b.")
 	comment(t, h, id, strings.TrimSpace(r.Git("rev-parse", "HEAD")), name, 1, "Name check.")
 	finish(t, h, id, "submit")
 	if code := <-done; code != 0 {
@@ -217,9 +219,101 @@ func TestHostileText(t *testing.T) {
 		}
 	}
 	// The prompt holds no raw control byte.
-	for _, b := range []byte(out.String()) {
-		if b < 0x20 && b != '\n' && b != '\t' || b == 0x7f {
-			t.Fatalf("raw control byte %#x in stdout: %q", b, out.String())
+	for _, r := range out.String() {
+		// C0 controls other than tab and newline, DEL and C1 controls.
+		if r < 0x20 && r != '\n' && r != '\t' || r == 0x7f || r >= 0x80 && r <= 0x9f {
+			t.Fatalf("raw control character %#x in stdout: %q", r, out.String())
 		}
+	}
+}
+
+// TestWorkingTreeViews: the client keeps its source open for the whole
+// review, so the unstaged and uncommitted views show the modified tracked
+// file with its new blob id and the untracked file. A comment on the
+// untracked file pins its blob, which survives a daemon restart.
+func TestWorkingTreeViews(t *testing.T) {
+	r := scratch(t)
+	t.Chdir(r.Dir)
+	h := llmvettest.Start(t, llmvettest.Options{})
+	defer h.Stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out bytes.Buffer
+	o := client.Options{Server: "unix:" + h.Client, Stdout: &out, Stderr: &bytes.Buffer{}, FingerprintEvery: 200 * time.Millisecond}
+	done := make(chan int, 1)
+	go func() { done <- client.Run(ctx, o, []string{"main.."}) }()
+	var id string
+	for range 200 {
+		var list []map[string]any
+		h.API("GET", "/api/reviews", "", &list)
+		if len(list) > 0 {
+			id = list[0]["id"].(string)
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if id == "" {
+		t.Fatal("the review never registered")
+	}
+	file := func(v, path string) (map[string]any, bool) {
+		var vd map[string]any
+		if rec := h.API("GET", "/api/reviews/"+id+"/view?v="+v, "", &vd); rec.Code != 200 {
+			t.Fatalf("view %s: status %d: %s", v, rec.Code, rec.Body.String())
+		}
+		files, _ := vd["files"].([]any)
+		for _, f := range files {
+			m := f.(map[string]any)
+			if m["path"] == path {
+				return m, true
+			}
+		}
+		return nil, false
+	}
+	var oid string
+	for _, v := range []string{"unstaged", "uncommitted"} {
+		work, ok := file(v, "work.txt")
+		if !ok || work["new_oid"] == nil || work["new_oid"] == "" {
+			t.Errorf("%s view: work.txt = %v, want it with a new_oid", v, work)
+		}
+		untracked, ok := file(v, "untracked.txt")
+		if !ok || untracked["untracked"] != true {
+			t.Errorf("%s view: untracked.txt = %v, want it marked untracked", v, untracked)
+		} else if v == "unstaged" {
+			oid = untracked["new_oid"].(string)
+		}
+	}
+	comment(t, h, id, "unstaged", "untracked.txt", 1, "Is this meant to be committed?")
+	if oid == "" {
+		t.Fatal("no blob id to pin")
+	}
+	blob := func() int {
+		rec := h.RequestWith("GET", "/api/reviews/"+id+"/blobs/"+oid, "", map[string]string{"Cookie": h.Cookie()}, nil)
+		if rec.Code != 200 {
+			return rec.Code
+		}
+		if rec.Body.String() != "untracked\n" {
+			t.Errorf("blob = %q", rec.Body.String())
+		}
+		return 200
+	}
+	// The blob is pinned in the background: allow it a moment.
+	var code int
+	for range 50 {
+		if code = blob(); code == 200 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if code != 200 {
+		t.Fatalf("blob before the restart: status %d", code)
+	}
+	h.Restart(llmvettest.Options{})
+	h.Login()
+	if code := blob(); code != 200 {
+		t.Fatalf("pinned blob after the restart: status %d", code)
+	}
+	finish(t, h, id, "discard")
+	if code := <-done; code != 130 {
+		t.Errorf("exit code = %d, want 130", code)
 	}
 }

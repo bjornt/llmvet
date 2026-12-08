@@ -91,6 +91,9 @@ type Stack struct {
 	Base        *Commit      `json:"base"`         // nil when there is no range
 	MoreHistory bool         `json:"more_history"` // first-parent history continues below Base, or below HEAD with no range
 	Warnings    []string     `json:"warnings"`
+	// Stale: the daemon answers from its cache while the client is away;
+	// the stack may have changed since. A client never sets it.
+	Stale bool `json:"stale,omitempty"`
 }
 
 // Uncommitted holds the stats of the two uncommitted layers.
@@ -235,6 +238,10 @@ type ViewDiff struct {
 	// Truncated means the daemon cut the file list at its cap; a client
 	// never sets it.
 	Truncated bool `json:"truncated,omitempty"`
+	// Stale: the daemon answers from its cache while the client is away,
+	// so this may not be what the repository holds now. A client never
+	// sets it.
+	Stale bool `json:"stale,omitempty"`
 	// Commits is how many commits a commits view spans; 0 for other views.
 	Commits  int         `json:"commits,omitempty"`
 	Warnings []string    `json:"warnings,omitempty"`

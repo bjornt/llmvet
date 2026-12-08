@@ -29,7 +29,7 @@ func (d *Daemon) Summaries() []Summary {
 	defer d.mu.Unlock()
 	out := make([]Summary, 0, len(d.reviews))
 	for _, r := range d.reviews {
-		out = append(out, r.summary())
+		out = append(out, d.summaryOf(r))
 	}
 	rank := func(s Summary) int {
 		switch s.State {
@@ -54,7 +54,7 @@ func (d *Daemon) Summaries() []Summary {
 func (d *Daemon) Summary(r *Review) Summary {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return r.summary()
+	return d.summaryOf(r)
 }
 
 // Blob returns a file version the review holds, for the UI.

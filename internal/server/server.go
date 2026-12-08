@@ -164,12 +164,6 @@ func write(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// serveData answers a JSON encoder's bytes, as a decision's stored JSON.
-func serveJSON(w http.ResponseWriter, raw []byte) {
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(append(append([]byte(nil), raw...), '\n'))
-}
-
 // readBody decodes a small JSON body strictly.
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
@@ -190,6 +184,19 @@ func (s *Server) reviewOf(w http.ResponseWriter, r *http.Request) *daemon.Review
 		return nil
 	}
 	return rv
+}
+
+// isID reports whether s is a lowercase hex object id of the given length.
+func isID(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // sourceError maps a Source's error to an API answer.
@@ -243,11 +250,17 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	limit, err := strconv.Atoi(q.Get("limit"))
-	if q.Get("limit") == "" {
-		limit = 50
-	} else if err != nil {
-		s.fail(w, http.StatusBadRequest, "limit must be a number")
+	limit := 50
+	if l := q.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 || n > review.MaxHistoryPage {
+			s.fail(w, http.StatusBadRequest, "limit must be a number from 1 to "+strconv.Itoa(review.MaxHistoryPage))
+			return
+		}
+		limit = n
+	}
+	if before := q.Get("before"); before != "" && !isID(before, rv.HashLen) {
+		s.fail(w, http.StatusBadRequest, "before must be a commit id")
 		return
 	}
 	commits, more, err := s.d.Source(rv).History(r.Context(), q.Get("before"), limit)
@@ -271,8 +284,8 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) {
 	opts := review.DiffOptions{Context: review.DefaultContext}
 	if c := q.Get("context"); c != "" {
 		n, err := strconv.Atoi(c)
-		if err != nil {
-			s.fail(w, http.StatusBadRequest, "context must be a number")
+		if err != nil || n < 0 || n > review.MaxContext {
+			s.fail(w, http.StatusBadRequest, "context must be a number from 0 to "+strconv.Itoa(review.MaxContext))
 			return
 		}
 		opts.Context = n
@@ -408,8 +421,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request) {
 		s.apiError(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(dec.JSON)
+	write(w, http.StatusOK, dec)
 }
 
 // apiError answers an error from the daemon with its status.

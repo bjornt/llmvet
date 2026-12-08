@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -64,6 +65,87 @@ type Options struct {
 	NoPersist bool
 	// PollWait and DisconnectAfter let tests shorten the long waits.
 	PollWait, DisconnectAfter time.Duration
+	// ReadTimeout bounds reading one client request; 0 means PollWait
+	// plus the request timeout and a margin.
+	ReadTimeout time.Duration
+	// MaxConnections bounds the connections one client listener holds
+	// at once; 0 means 64.
+	MaxConnections int
+	// Retention overrides the configured retention of finished reviews.
+	Retention time.Duration
+}
+
+// retention is how long finished reviews are kept; 0 keeps them forever.
+func (d *Daemon) retention() time.Duration {
+	if d.opts.Retention != 0 {
+		return d.opts.Retention
+	}
+	return d.opts.Config.retention()
+}
+
+// expired reports whether a finished review passed the retention. The
+// caller holds d.mu.
+func (d *Daemon) expired(r *Review, now time.Time) bool {
+	keep := d.retention()
+	return keep != 0 && !r.Finished.IsZero() && now.Sub(r.Finished) >= keep
+}
+
+// Defaults of Options.MaxConnections.
+const DefaultMaxConnections = 64
+
+// Limits of the client listeners.
+var ErrTooManyConnections = errors.New("too many connections")
+
+// limitedListener caps the connections a listener holds at once. Over the
+// cap a connection is closed at once rather than kept waiting: a sandbox
+// that holds connections open can't keep others out for longer than the
+// read timeout, after which idle ones are dropped.
+type limitedListener struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func (l *limitedListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case l.sem <- struct{}{}:
+		return &limitedConn{Conn: c, sem: l.sem}, nil
+	default:
+		_ = c.Close()
+		// Temporary: the server keeps accepting.
+		return nil, temporaryError{ErrTooManyConnections}
+	}
+}
+
+type limitedConn struct {
+	net.Conn
+	sem chan struct{}
+}
+
+func (c *limitedConn) Close() error {
+	select {
+	case <-c.sem:
+	default:
+	}
+	return c.Conn.Close()
+}
+
+type temporaryError struct{ error }
+
+func (e temporaryError) Temporary() bool { return true }
+func (e temporaryError) Timeout() bool   { return false }
+
+var _ net.Error = temporaryError{}
+
+// readTimeout is the client listeners' read timeout.
+func (d *Daemon) readTimeout() time.Duration {
+	if d.opts.ReadTimeout > 0 {
+		return d.opts.ReadTimeout
+	}
+	return PollWait + RequestTimeout + 10*time.Second
 }
 
 // Daemon serves the UI and the clients.
@@ -71,11 +153,10 @@ type Daemon struct {
 	opts       Options
 	log        *log.Logger
 	uiAddr     string // host:port the UI answers on
+	tcpAddr    string // host:port of the TCP client listener, "" when there is none
 	devOrigins []string
 	uiSecret   []byte // signs session cookies
 	store      *store // nil when nothing is persisted
-
-	creds map[string]credential // by id
 
 	mu          sync.Mutex
 	reviews     map[string]*Review
@@ -83,6 +164,8 @@ type Daemon struct {
 	tokens      map[string]TokenRecord
 	tokensAt    time.Time
 	loginCodes  map[string]time.Time
+	created     []string // Unix sockets this daemon bound
+	writer      *recordWriter
 	// netMu guards servers, which Run fills and Close reads.
 	netMu     sync.Mutex
 	servers   []*http.Server
@@ -128,6 +211,7 @@ func New(opts Options) (*Daemon, error) {
 			r.src.storage = d.store
 			d.reviews[r.ID] = r
 		}
+		d.writer = newRecordWriter(d.store, d.log)
 	}
 	if l, ok := opts.UIListener.(*net.TCPListener); ok {
 		d.uiAddr = l.Addr().String()
@@ -180,27 +264,58 @@ func (d *Daemon) loadUISecret() ([]byte, error) {
 	return secret, nil
 }
 
-// loadTokens re-reads tokens.json when it changed since the last look.
+// loadTokens re-reads tokens.json when it changed since the last look. A
+// token the file no longer holds stops working at once: its reviews become
+// disconnected and their client keys stop working; comments are kept.
 func (d *Daemon) loadTokens() error {
 	path := TokenPath(d.opts.ConfigDir)
 	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		tokens := map[string]TokenRecord{}
+		return d.swapTokens(tokens, time.Time{})
+	}
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			d.tokens = map[string]TokenRecord{}
-			return nil
-		}
 		return err
 	}
-	if !info.ModTime().After(d.tokensAt) && d.tokens != nil {
+	d.mu.Lock()
+	unchanged := d.tokens != nil && !info.ModTime().After(d.tokensAt)
+	d.mu.Unlock()
+	if unchanged {
 		return nil
 	}
 	tokens, err := LoadTokens(path)
 	if err != nil {
 		return err
 	}
-	d.tokens, d.tokensAt = tokens, info.ModTime()
+	return d.swapTokens(tokens, info.ModTime())
+}
+
+// swapTokens replaces the token table under the daemon's lock and gives up
+// the reviews of tokens that are gone.
+func (d *Daemon) swapTokens(tokens map[string]TokenRecord, at time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for name := range d.tokens {
+		if _, kept := tokens[name]; kept {
+			continue
+		}
+		id := "token:" + name
+		for _, r := range d.reviews {
+			if r.CredentialID == id && (r.State == StateOpen || r.State == StateDisconnected) {
+				r.State = StateDisconnected
+				r.keyHash = ""
+				r.bump()
+				d.persist(r)
+			}
+		}
+	}
+	d.tokens, d.tokensAt = tokens, at
 	return nil
 }
+
+// ClientTCPAddr is the address the TCP client listener answers on, "" when
+// there is none.
+func (d *Daemon) ClientTCPAddr() string { return d.tcpAddr }
 
 // credential authenticates the client of a request. The socket a client
 // connects to is its credential; on TCP, a token names it.
@@ -217,6 +332,9 @@ func (d *Daemon) credential(r *http.Request, ln net.Listener) (credential, error
 
 // socketPath is the path of a Unix socket listener, "" for others.
 func socketPath(ln net.Listener) string {
+	if l, ok := ln.(*limitedListener); ok {
+		ln = l.Listener
+	}
 	if ul, ok := ln.(*net.UnixListener); ok {
 		return ul.Addr().(*net.UnixAddr).Name
 	}
@@ -263,14 +381,16 @@ func (d *Daemon) Listen() error {
 	d.listeners = append(d.listeners, d.opts.UIListener)
 	for i, s := range d.opts.Config.ClientSockets {
 		if i < len(d.opts.ClientListeners) && d.opts.ClientListeners[i] != nil {
-			d.listeners = append(d.listeners, d.opts.ClientListeners[i])
+			d.listeners = append(d.listeners, d.limited(d.opts.ClientListeners[i]))
 			continue
 		}
 		l, err := listenUnix(s.Path)
 		if err != nil {
+			d.cleanupSockets()
 			return fmt.Errorf("bind client socket %s: %w", s.Path, err)
 		}
-		d.listeners = append(d.listeners, l)
+		d.created = append(d.created, s.Path)
+		d.listeners = append(d.listeners, d.limited(l))
 	}
 	if d.opts.Config.ClientTCP != "" && len(d.opts.ClientListeners) > len(d.opts.Config.ClientSockets) {
 		d.listeners = append(d.listeners, d.opts.ClientListeners[len(d.opts.Config.ClientSockets)])
@@ -279,9 +399,31 @@ func (d *Daemon) Listen() error {
 		if err != nil {
 			return fmt.Errorf("bind client TCP %s: %w", d.opts.Config.ClientTCP, err)
 		}
-		d.listeners = append(d.listeners, l)
+		d.tcpAddr = l.Addr().String()
+		d.listeners = append(d.listeners, d.limited(l))
 	}
 	return nil
+}
+
+// limited wraps a client listener with the connection cap.
+func (d *Daemon) limited(l net.Listener) net.Listener {
+	return &limitedListener{Listener: l, sem: make(chan struct{}, d.maxConnections())}
+}
+
+func (d *Daemon) maxConnections() int {
+	if d.opts.MaxConnections > 0 {
+		return d.opts.MaxConnections
+	}
+	return DefaultMaxConnections
+}
+
+// cleanupSockets removes the sockets this daemon bound, after a failed
+// start leaves no stale client socket behind.
+func (d *Daemon) cleanupSockets() {
+	for _, p := range d.created {
+		_ = os.Remove(p)
+	}
+	d.created = nil
 }
 
 func (d *Daemon) loopbackBound(l net.Listener) bool {
@@ -301,12 +443,22 @@ func listenUnix(path string) (net.Listener, error) {
 		if info.Mode()&os.ModeSocket == 0 {
 			return nil, fmt.Errorf("%s exists and isn't a socket", path)
 		}
-		c, err := net.Dial("unix", path)
-		if err == nil {
-			c.Close()
+		// A daemon that is shutting down still answers for a moment:
+		// wait briefly before deciding nobody owns the socket.
+		for range 30 {
+			c, err := net.Dial("unix", path)
+			if err != nil {
+				break
+			}
+			_ = c.Close()
+			time.Sleep(100 * time.Millisecond)
+		}
+		if c, err := net.Dial("unix", path); err == nil {
+			_ = c.Close()
 			return nil, fmt.Errorf("%s is in use", path)
 		}
-		if err := os.Remove(path); err != nil {
+		// The listener that owned it removed the file as it closed.
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
 	}
@@ -331,10 +483,15 @@ func (d *Daemon) Run(ctx context.Context) error {
 		if i == 0 {
 			handler = d.opts.UIHandler
 		}
-		d.servers = append(d.servers, &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute})
+		d.servers = append(d.servers, &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, ReadTimeout: d.readTimeout()})
 	}
 	servers := append([]*http.Server(nil), d.servers...)
 	d.netMu.Unlock()
+	for i := range d.listeners {
+		if i == 0 {
+			servers[i].ReadTimeout = 0
+		}
+	}
 	for i, l := range d.listeners {
 		go func(l net.Listener) { errs <- servers[i].Serve(l) }(l)
 	}
@@ -343,6 +500,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.log.Printf("llmvet: serving the UI at %s", d.URL())
 	select {
 	case err := <-errs:
+		close(d.janitor)
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
@@ -358,15 +516,19 @@ func (d *Daemon) Run(ctx context.Context) error {
 	return nil
 }
 
-// Close stops the servers; for tests that don't Run.
+// Close stops the servers and writes out what is pending; for tests that
+// don't Run.
 func (d *Daemon) Close() {
 	d.netMu.Lock()
-	defer d.netMu.Unlock()
 	for _, s := range d.servers {
 		_ = s.Close()
 	}
 	for _, l := range d.listeners {
 		_ = l.Close()
+	}
+	d.netMu.Unlock()
+	if d.writer != nil {
+		d.writer.stop()
 	}
 }
 
@@ -380,13 +542,28 @@ func (d *Daemon) watchDisconnected() {
 			return
 		case now := <-tick.C:
 			d.mu.Lock()
-			for _, r := range d.reviews {
-				if r.State == StateOpen && now.Sub(r.lastPoll) > d.disconnectAfter() {
+			var expired []string
+			for id, r := range d.reviews {
+				if r.local == nil && r.State == StateOpen && now.Sub(r.lastPoll) > d.disconnectAfter() {
 					r.State = StateDisconnected
-					r.bump()
 					r.bump()
 					d.persist(r)
 				}
+				if (r.State == StateFinished || r.State == StateAborted) && !r.Demo && d.expired(r, now) {
+					expired = append(expired, id)
+				}
+			}
+			for _, id := range expired {
+				delete(d.reviews, id)
+				if d.writer != nil {
+					d.writer.forget(id)
+				}
+				if d.store != nil {
+					if err := d.store.remove(id); err != nil {
+						d.log.Printf("llmvet: review %s: removing: %v", id, err)
+					}
+				}
+				d.log.Printf("llmvet: review %s: removed after %s", id, d.retention())
 			}
 			d.mu.Unlock()
 		}
@@ -407,15 +584,102 @@ func (d *Daemon) pollWait() time.Duration {
 	return PollWait
 }
 
-// persist writes a review's record; a failure is logged, never hidden. The
-// caller holds d.mu: the record is read from the review's fields.
+// persist queues a review's record to be written; a failure is logged,
+// never hidden. The caller holds d.mu while the record is read from the
+// review's fields; the file is written outside the lock, by the writer.
 func (d *Daemon) persist(r *Review) {
-	if d.store == nil || r.Demo {
+	if d.store == nil || r.Demo || d.writer == nil {
 		return
 	}
-	if err := d.store.save(r); err != nil {
+	b, err := json.Marshal(r.record())
+	if err != nil {
 		d.log.Printf("llmvet: review %s: saving: %v", r.ID, err)
+		return
 	}
+	d.writer.enqueue(r.ID, append(b, '\n'))
+}
+
+// recordWriter writes review records outside the daemon's lock, one at a
+// time and in order. A record queued again before it is written is
+// written once, in its latest form.
+type recordWriter struct {
+	store   *store
+	log     *log.Logger
+	mu      sync.Mutex
+	pending map[string][]byte
+	dropped map[string]bool
+	wake    chan struct{}
+	stopped chan struct{}
+	done    chan struct{}
+}
+
+func newRecordWriter(store *store, log *log.Logger) *recordWriter {
+	w := &recordWriter{store: store, log: log, pending: map[string][]byte{}, wake: make(chan struct{}, 1), stopped: make(chan struct{}), done: make(chan struct{})}
+	go w.run()
+	return w
+}
+
+// forget drops a review's pending record and ignores later ones, so a
+// removed review stays removed.
+func (w *recordWriter) forget(id string) {
+	w.mu.Lock()
+	delete(w.pending, id)
+	if w.dropped == nil {
+		w.dropped = map[string]bool{}
+	}
+	w.dropped[id] = true
+	w.mu.Unlock()
+}
+
+func (w *recordWriter) enqueue(id string, b []byte) {
+	w.mu.Lock()
+	dropped := w.dropped[id]
+	w.mu.Unlock()
+	if dropped {
+		return
+	}
+	if len(b) > maxRecordBytes {
+		w.log.Printf("llmvet: review %s: record of %d bytes is over the %d byte limit; not saved", id, len(b), maxRecordBytes)
+		return
+	}
+	w.mu.Lock()
+	w.pending[id] = b
+	w.mu.Unlock()
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (w *recordWriter) run() {
+	defer close(w.done)
+	for {
+		select {
+		case <-w.wake:
+			w.flush()
+		case <-w.stopped:
+			w.flush()
+			return
+		}
+	}
+}
+
+func (w *recordWriter) flush() {
+	w.mu.Lock()
+	pending := w.pending
+	w.pending = map[string][]byte{}
+	w.mu.Unlock()
+	for id, b := range pending {
+		if err := writeFileAtomic(w.store.reviewPath(id), b, 0o600); err != nil {
+			w.log.Printf("llmvet: review %s: saving: %v", id, err)
+		}
+	}
+}
+
+// stop writes what is pending and ends the writer.
+func (w *recordWriter) stop() {
+	close(w.stopped)
+	<-w.done
 }
 
 // randomHex returns n random bytes in hex.

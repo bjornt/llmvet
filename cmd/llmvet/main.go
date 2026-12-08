@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,10 +25,19 @@ import (
 // Version is the release; the build stamps it with -ldflags.
 var Version = "0.5.0"
 
+// parseExit turns a flag parser's result into an exit code: help is not an
+// error.
+func parseExit(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return 2
+}
+
 const usageText = `usage:
   llmvet [--exit-code] [--json] [RANGE]   review the range (default: uncommitted changes)
   llmvet --review <id>                   reattach to an interrupted review
-  llmvet serve [--demo] [--dev-origin URL]
+  llmvet serve [--demo] [--dev-origin URL] [--ui HOST:PORT]
   llmvet open                            open the review UI, logged in
   llmvet token create <name> [--untrusted] | list | revoke <name>
   llmvet mcp                              MCP server over stdio
@@ -67,11 +77,16 @@ func main() {
 func clientFlags(args []string) (client.Options, []string, error) {
 	f := flag.NewFlagSet("llmvet", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
+	f.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
+	f.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
 	o := client.Options{Version: Version, Token: os.Getenv("LLMVET_TOKEN"), Server: os.Getenv("LLMVET_SERVER")}
 	f.BoolVar(&o.ExitCode, "exit-code", false, "exit 1 for submit, 0 for approve, 130 for discard, 2 for errors")
 	f.BoolVar(&o.JSON, "json", false, "print the decision as JSON")
 	f.StringVar(&o.ReviewID, "review", "", "reattach to a review by its id")
 	if err := f.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return o, nil, err
+		}
 		return o, nil, err
 	}
 	return o, f.Args(), nil
@@ -80,7 +95,7 @@ func clientFlags(args []string) (client.Options, []string, error) {
 // serve runs the daemon until it is interrupted.
 func serve(args []string) int {
 	f := flag.NewFlagSet("llmvet serve", flag.ContinueOnError)
-	f.SetOutput(os.Stderr)
+	f.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
 	demo := f.Bool("demo", false, "add an in-memory review with the sample data")
 	var devOrigins []string
 	var ui string
@@ -90,7 +105,7 @@ func serve(args []string) int {
 	})
 	f.StringVar(&ui, "ui", "", "address to bind the UI on (default: the config's)")
 	if err := f.Parse(args); err != nil {
-		return 2
+		return parseExit(err)
 	}
 	return serveRun(*demo, devOrigins, ui, nil)
 }
@@ -163,10 +178,18 @@ func serveRun(demo bool, devOrigins []string, ui string, opts *daemon.Options) i
 
 // openCmd logs the reviewer in and opens the UI.
 func openCmd(args []string) int {
-	addr, origin := client.ServerAddress(os.Getenv("LLMVET_SERVER"))
+	if asksHelp(args) {
+		fmt.Fprint(os.Stderr, usageText)
+		return 0
+	}
+	addr, _ := client.ServerAddress("")
 	code, url, err := client.LoginCode(addr, os.Getenv("LLMVET_TOKEN"))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "llmvet: no llmvet service at %s (%s): %v\nStart it with:   systemctl --user enable --now llmvet.socket\nOr in a shell:   llmvet serve\n", addr, origin, err)
+		if msg, ok := client.Unreachable("", err); ok {
+			fmt.Fprint(os.Stderr, msg)
+		} else {
+			fmt.Fprintf(os.Stderr, "llmvet: %v\n", err)
+		}
 		return 1
 	}
 	target := url + "/login#" + code
@@ -176,7 +199,16 @@ func openCmd(args []string) int {
 }
 
 // token manages the daemon's client tokens.
+// asksHelp reports whether the arguments only ask for help.
+func asksHelp(args []string) bool {
+	return len(args) > 0 && (args[0] == "--help" || args[0] == "-h")
+}
+
 func token(args []string) int {
+	if asksHelp(args) {
+		fmt.Fprint(os.Stderr, usageText)
+		return 0
+	}
 	dir := os.Getenv("LLMVET_CONFIG_DIR")
 	if dir == "" {
 		dir = daemon.ConfigDir()

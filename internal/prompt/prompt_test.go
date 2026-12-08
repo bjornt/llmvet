@@ -211,6 +211,7 @@ func TestJSON_Report(t *testing.T) {
 	in := Input{Decision: DecisionSubmit, Scope: Scope{Requested: "main..", Branch: "b"}, Comments: []Comment{
 		{Overall: true, Body: "overall"},
 		{View: "staged", ViewLabel: "Staged", Path: "a\tb", Side: SideNew, StartLine: 1, EndLine: 1, LineKinds: "added", Anchor: []string{"x"}, Body: "note\u001b"},
+		{View: "staged", ViewLabel: "Staged", Path: "bad\xffpath", Side: SideNew, StartLine: 1, EndLine: 1, LineKinds: "added", Anchor: []string{"x"}, Body: "b"},
 	}}
 	raw, err := JSON(in, "r_1", "http://127.0.0.1:7417/r/r_1")
 	if err != nil {
@@ -220,12 +221,20 @@ func TestJSON_Report(t *testing.T) {
 	if err := json.Unmarshal(raw, &report); err != nil {
 		t.Fatal(err)
 	}
-	if report.Overall != "overall" || len(report.Comments) != 1 || !report.Comments[0].PathQuoted || report.Comments[0].Body != "note\u001b" {
+	// A path with a tab is given raw: JSON escapes the tab. Only a path
+	// that isn't valid UTF-8 is quoted.
+	if report.Overall != "overall" || len(report.Comments) != 2 || report.Comments[0].PathQuoted || report.Comments[0].Path != "a\tb" || report.Comments[0].Body != "note\u001b" {
 		t.Errorf("report = %+v", report)
 	}
 	// Only text is sanitised; the rest is JSON-escaped.
+	if !report.Comments[1].PathQuoted || report.Comments[1].Path != `"bad\377path"` {
+		t.Errorf("a path that isn't UTF-8 is quoted and flagged: %+v", report.Comments[1])
+	}
 	if strings.Contains(report.Text, "\x1b") {
 		t.Errorf("control byte leaked into text: %q", report.Text)
+	}
+	if !report.Comments[1].PathQuoted || report.Comments[1].Path != `"bad\377path"` {
+		t.Errorf("a path that isn't UTF-8 is quoted and flagged: %+v", report.Comments[1])
 	}
 	if strings.Contains(report.Comments[0].AnchorText[0], "<U+") {
 		t.Errorf("anchor text was sanitised in JSON: %q", report.Comments[0].AnchorText)

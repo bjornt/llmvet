@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Decisions, as Input.Decision and Report.Decision.
@@ -75,8 +76,9 @@ type Input struct {
 
 // Format renders the prompt text of a finished review.
 func Format(in Input) string {
-	if in.Decision == DecisionApprove && len(in.Comments) == 0 {
-		// Approving with nothing to say prints nothing.
+	if in.Decision == DecisionDiscard || in.Decision == DecisionApprove && len(in.Comments) == 0 {
+		// A discarded review and an approval with nothing to say print
+		// nothing.
 		return ""
 	}
 	var b strings.Builder
@@ -223,7 +225,7 @@ type CommentInfo struct {
 	View       string   `json:"view"`
 	ViewLabel  string   `json:"view_label"`
 	Path       string   `json:"path"`
-	PathQuoted bool     `json:"path_quoted,omitempty"`
+	PathQuoted bool     `json:"path_quoted,omitempty"` // the path isn't valid UTF-8, so it's C-quoted
 	Side       string   `json:"side"`
 	StartLine  int      `json:"start_line"`
 	EndLine    int      `json:"end_line"`
@@ -254,11 +256,15 @@ func JSON(in Input, reviewID, url string) ([]byte, error) {
 			continue
 		}
 		p := displayPath(c)
+		quoted := !utf8.ValidString(p)
+		if quoted {
+			p = quotePath(p)
+		}
 		r.Comments = append(r.Comments, CommentInfo{
 			View:       c.View,
 			ViewLabel:  c.ViewLabel,
 			Path:       p,
-			PathQuoted: PathQuoted(p),
+			PathQuoted: quoted,
 			Side:       c.Side,
 			StartLine:  c.StartLine,
 			EndLine:    c.EndLine,

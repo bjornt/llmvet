@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -43,6 +42,20 @@ type Config struct {
 	UI            string         `json:"ui"`
 	ClientSockets []SocketConfig `json:"client_sockets"`
 	ClientTCP     string         `json:"client_tcp"`
+	// RetentionDays is how long finished and discarded reviews are kept,
+	// in memory and on disk; 0 keeps them forever.
+	RetentionDays int `json:"retention_days,omitempty"`
+}
+
+// DefaultRetentionDays is the retention when the config names none.
+const DefaultRetentionDays = 14
+
+// retention is the configured retention.
+func (c Config) retention() time.Duration {
+	if c.RetentionDays <= 0 {
+		return 0
+	}
+	return time.Duration(c.RetentionDays) * 24 * time.Hour
 }
 
 // RuntimeDir is the daemon's directory under $XDG_RUNTIME_DIR, where the
@@ -77,7 +90,7 @@ func StateDir() string {
 // directory, the first trusted, the second for sandboxes.
 func DefaultConfig() Config {
 	return Config{
-		UI: DefaultUI,
+		UI: DefaultUI, RetentionDays: DefaultRetentionDays,
 		ClientSockets: []SocketConfig{
 			{Path: filepath.Join(RuntimeDir(), "client.sock"), Name: DefaultTrustedName, Trusted: true},
 			{Path: filepath.Join(RuntimeDir(), "sandbox.sock"), Name: DefaultSandboxName, Trusted: false},
@@ -158,16 +171,6 @@ type credential struct {
 
 func socketCredential(s SocketConfig) credential {
 	return credential{ID: "socket:" + s.Path, Name: s.Name, Trusted: s.Trusted}
-}
-
-// tokenFile is tokens.json: per token name, the hash of its secret and
-// its trust flag. The CLI writes it; the daemon re-reads it when it changes.
-type tokenFile struct {
-	mu     sync.Mutex
-	path   string
-	tokens map[string]TokenRecord
-	mtime  time.Time
-	loaded bool
 }
 
 type TokenRecord struct {
