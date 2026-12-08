@@ -240,10 +240,12 @@ Review the draft release and publish it when ready.
 The released executables are byte-identical to what Snap Store users get —
 they are extracted from the published snaps, not rebuilt.
 
-The snap runs the service as a user daemon (`llmvet-daemon`), which snapd
-starts when the snap is installed. Under the snap, `XDG_RUNTIME_DIR` is
-`/run/user/<uid>/snap.llmvet`, so the client sockets are in
-`/run/user/<uid>/snap.llmvet/llmvet/`. Whether a strictly confined snap can
-use socket activation for the daemon has not been verified; until it is,
-the daemon binds its own sockets when it starts, and `llmvet serve` started
-by hand does the same.
+With the snap, start the service by hand in a terminal, `llmvet serve`; it
+keeps running while the terminal is open. Under the snap `XDG_RUNTIME_DIR`
+is `/run/user/<uid>/snap.llmvet`, so the client sockets are in
+`/run/user/<uid>/snap.llmvet/llmvet/`, where the snap's own `llmvet` finds
+them without configuration. The snap ships no daemon of its own: a user
+daemon in a snap is still experimental on snapd 2.78, and a snap that
+declares one is refused until `sudo snap set system
+experimental.user-daemons=true` is set. The systemd user units above are
+for installs outside the snap.

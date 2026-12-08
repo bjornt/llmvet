@@ -24,29 +24,20 @@ apps:
       - network
       - network-bind
       - home
-  # The review service, a user daemon. snapd gives the snap its own
-  # XDG_RUNTIME_DIR (/run/user/<uid>/snap.llmvet), so the daemon's default
-  # client sockets live under /run/user/<uid>/snap.llmvet/llmvet/, not
-  # /run/user/<uid>/llmvet/ as for a non-snap install.
-  #
-  # Unverified: whether socket activation (the snap's own socket unit
-  # holding the UI port and the client socket) can be combined with
-  # `daemon: user` under strict confinement. Without it the daemon binds
-  # both itself when it starts, which `llmvet serve` also does by hand.
-  # When socket activation turns out to work, add a `llmvet-daemon.socket`
-  # app with `daemon: user`, the two `sockets:` entries and
-  # `listen-stream:` from the review plan, and pass the sockets to the
-  # service through LISTEN_FDS as the daemon already does.
-  llmvet-daemon:
-    command: bin/llmvet serve
-    daemon: simple
-    daemon-scope: user
-    install-mode: enable
-    plugs:
-      - network
-      - network-bind
-      - home
-
+  # The review service isn't an app of this snap. Verified on Ubuntu 26.04
+  # with snapd 2.78: a snap with a user daemon app (`daemon: simple`,
+  # `daemon-scope: user`) is refused by default snapd ("experimental
+  # feature disabled") until `snap set system experimental.user-daemons=true`
+  # is set, which most users won't do. With that set, the daemon does run
+  # under strict confinement and the whole review flow works with no
+  # AppArmor denials; its sockets are /run/user/<uid>/snap.llmvet/llmvet/,
+  # where the snap's own `llmvet` finds them.
+  # Socket activation doesn't work for it: with `sockets:` snapd creates
+  # listening socket units, but the service unit it generates has no
+  # `Sockets=`, so the daemon isn't handed the sockets and fails to bind
+  # them. So the snap documents `llmvet serve` started by hand, which binds
+  # its own sockets; the systemd user units in packaging/systemd/ are for
+  # non-snap installs.
 parts:
   llmvet:
     plugin: nil

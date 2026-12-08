@@ -1656,14 +1656,23 @@ commits and ranges can be reviewed.
 - `PUT /api/reviews/{id}/viewed` and `GET …/view/comments` belong to
   phase 4 (8.6, 5.5) and are not served yet; `GET …/blobs/{oid}` serves
   the blobs the daemon holds.
-- `daemon-scope: user` and socket activation in the snap are unverified
-  (snapcraft isn't installed where this was implemented); the snap runs
-  the daemon as a user daemon and documents `llmvet serve` by hand as the
-  fallback.
-- `go test -race` could not be run where this was implemented (no C
-  compiler); the concurrency test runs without it. Thirteen protections
-  were each removed once with `go test -overlay` and the test that covers
-  each failed.
+- The snap declares no daemon. Verified on Ubuntu 26.04 with snapd 2.78
+  and snapcraft 9.3: snapd refuses a snap with a user daemon app until
+  `experimental.user-daemons` is set; with it set, the daemon runs under
+  strict confinement, the review flow works end to end and the kernel log
+  shows no AppArmor denial. Socket activation doesn't work there: snapd
+  generates socket units but its service unit has no `Sockets=`, so the
+  daemon isn't handed the sockets and fails to bind them. The snap
+  therefore documents `llmvet serve` started by hand, as 9.4 provides, and
+  the units ship for non-snap installs. Its sockets are under
+  `/run/user/<uid>/snap.llmvet/llmvet/`.
+- After a first `go test -race` run on that VM: `Run` filled and `Close`
+  read the daemon's servers without a lock, a review's record was written
+  while another goroutine changed its fields, and the client could report to
+  stderr after its loop had ended. All three are fixed; `go test -race
+  ./...` now passes there three times over. Thirteen protections were each
+  removed once with `go test -overlay` and the test that covers each
+  failed.
 
 ### 9.5 Phase 3: the new UI (release 0.6.0)
 
