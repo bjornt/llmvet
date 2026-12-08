@@ -181,7 +181,7 @@ func Start(ctx context.Context, opts Options, args []string) (*Session, error) {
 		s.done <- Result{Decision: reg.Decision}
 		return s, nil
 	}
-	c := &conn{api: api, id: reg.ReviewID, key: reg.ClientKey, src: src, stderr: stderr, hashLen: hashLen}
+	c := &conn{api: api, id: reg.ReviewID, key: reg.ClientKey, src: src, stderr: stderr, hashLen: hashLen, done: make(chan struct{})}
 	s.c, s.key = c, reg.ClientKey
 	go func() {
 		retryFor := opts.RetryFor

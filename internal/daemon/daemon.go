@@ -83,9 +83,11 @@ type Daemon struct {
 	tokens      map[string]TokenRecord
 	tokensAt    time.Time
 	loginCodes  map[string]time.Time
-	servers     []*http.Server
-	listeners   []net.Listener
-	janitor     chan struct{}
+	// netMu guards servers, which Run fills and Close reads.
+	netMu     sync.Mutex
+	servers   []*http.Server
+	listeners []net.Listener
+	janitor   chan struct{}
 }
 
 // New builds a daemon: it loads the token file, the UI secret and every
@@ -323,14 +325,18 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return errors.New("daemon: no UI handler")
 	}
 	errs := make(chan error, len(d.listeners))
+	d.netMu.Lock()
 	for i, l := range d.listeners {
 		handler := d.clientHandler(l)
 		if i == 0 {
 			handler = d.opts.UIHandler
 		}
-		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
-		d.servers = append(d.servers, srv)
-		go func(l net.Listener) { errs <- srv.Serve(l) }(l)
+		d.servers = append(d.servers, &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute})
+	}
+	servers := append([]*http.Server(nil), d.servers...)
+	d.netMu.Unlock()
+	for i, l := range d.listeners {
+		go func(l net.Listener) { errs <- servers[i].Serve(l) }(l)
 	}
 	d.janitor = make(chan struct{})
 	go d.watchDisconnected()
@@ -354,6 +360,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 // Close stops the servers; for tests that don't Run.
 func (d *Daemon) Close() {
+	d.netMu.Lock()
+	defer d.netMu.Unlock()
 	for _, s := range d.servers {
 		_ = s.Close()
 	}
@@ -372,18 +380,15 @@ func (d *Daemon) watchDisconnected() {
 			return
 		case now := <-tick.C:
 			d.mu.Lock()
-			var changed []*Review
 			for _, r := range d.reviews {
 				if r.State == StateOpen && now.Sub(r.lastPoll) > d.disconnectAfter() {
 					r.State = StateDisconnected
 					r.bump()
-					changed = append(changed, r)
+					r.bump()
+					d.persist(r)
 				}
 			}
 			d.mu.Unlock()
-			for _, r := range changed {
-				d.persist(r)
-			}
 		}
 	}
 }
@@ -402,7 +407,8 @@ func (d *Daemon) pollWait() time.Duration {
 	return PollWait
 }
 
-// persist writes a review's record; a failure is logged, never hidden.
+// persist writes a review's record; a failure is logged, never hidden. The
+// caller holds d.mu: the record is read from the review's fields.
 func (d *Daemon) persist(r *Review) {
 	if d.store == nil || r.Demo {
 		return

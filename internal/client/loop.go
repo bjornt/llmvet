@@ -31,6 +31,8 @@ type conn struct {
 	responses []response // answers the next poll carries
 	pollCtx   context.CancelFunc
 	lastErr   string
+	// done is closed when the loop ends: nothing reports to stderr after it.
+	done chan struct{}
 }
 
 // wakeUp ends the outstanding poll, so the next one leaves at once.
@@ -45,6 +47,11 @@ func (c *conn) wakeUp() {
 
 // report prints an error once per distinct message.
 func (c *conn) report(err error) {
+	select {
+	case <-c.done:
+		return
+	default:
+	}
 	c.mu.Lock()
 	msg := err.Error()
 	again := msg == c.lastErr
@@ -95,6 +102,7 @@ func (c *conn) stackChanged(fingerprint string) {
 // loop polls until a decision arrives, reconnecting while the daemon is
 // away, and gives up after retryFor. It returns no decision when ctx ends.
 func (c *conn) loop(ctx context.Context, retryFor time.Duration) (*daemon.Decision, error) {
+	defer close(c.done)
 	go c.watchStack(ctx, FingerprintEvery)
 	lost := false
 	var until time.Time

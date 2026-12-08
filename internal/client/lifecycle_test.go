@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -139,8 +140,8 @@ func TestClientKilled(t *testing.T) {
 	cmd := exec.Command(binary, "main..")
 	cmd.Env = append(os.Environ(), "LLMVET_SERVER=unix:"+h.Client)
 	cmd.Dir = r.Dir
-	var errOut bytes.Buffer
-	cmd.Stderr = &errOut
+	errOut := &syncBuffer{}
+	cmd.Stderr = errOut
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -182,12 +183,13 @@ func TestClientKilled(t *testing.T) {
 	reattach := exec.Command(binary, "--review", id)
 	reattach.Env, reattach.Dir = cmd.Env, r.Dir
 	var reout bytes.Buffer
-	reattach.Stdout, reattach.Stderr = &reout, &errOut
+	reerr := &syncBuffer{}
+	reattach.Stdout, reattach.Stderr = &reout, reerr
 	if err := reattach.Run(); err != nil {
-		t.Fatalf("reattach: %v (stderr %q)", err, errOut.String())
+		t.Fatalf("reattach: %v (stderr %q)", err, reerr.String())
 	}
 	if !strings.Contains(reout.String(), "Staged: staged.txt:1 (added line)") {
-		t.Fatalf("reattach stdout = %q, stderr %q", reout.String(), errOut.String())
+		t.Fatalf("reattach stdout = %q, stderr %q", reout.String(), reerr.String())
 	}
 	// Another credential can't take the review over.
 	if rec := h.SocketRequest(h.Sandbox, "POST", "/v1/reviews/"+id+"/attach", "", "{}", nil); rec.StatusCode != 404 {
@@ -268,4 +270,23 @@ func TestApproveWithoutComments(t *testing.T) {
 	if o.code != 0 || o.stdout != "" {
 		t.Fatalf("outcome = %d, stdout %q", o.code, o.stdout)
 	}
+}
+
+// syncBuffer is a bytes.Buffer safe to read while another goroutine
+// writes, as a test reading a process's stderr does.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
 }

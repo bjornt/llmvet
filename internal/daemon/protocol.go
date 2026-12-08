@@ -188,10 +188,11 @@ func (d *Daemon) handleRegister(w http.ResponseWriter, r *http.Request, ln net.L
 	rv.init(body.HashLen)
 	rv.src.storage = d.store
 	d.reviews[id] = rv
-	d.mu.Unlock()
 	d.persist(rv)
-	writeJSON(w, http.StatusCreated, registerResult{ReviewID: id, ClientKey: key, URL: rv.URL, State: rv.State,
-		Review: reviewClaims{Repo: rv.Repo, Scope: body.Scope, HashLen: body.HashLen, Title: rv.Title}})
+	result := registerResult{ReviewID: id, ClientKey: key, URL: rv.URL, State: rv.State,
+		Review: reviewClaims{Repo: rv.Repo, Scope: body.Scope, HashLen: body.HashLen, Title: rv.Title}}
+	d.mu.Unlock()
+	writeJSON(w, http.StatusCreated, result)
 }
 
 // handlePoll delivers answers and events, then hands the client its

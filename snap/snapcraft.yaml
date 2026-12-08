@@ -39,7 +39,8 @@ apps:
   # service through LISTEN_FDS as the daemon already does.
   llmvet-daemon:
     command: bin/llmvet serve
-    daemon: user
+    daemon: simple
+    daemon-scope: user
     install-mode: enable
     plugs:
       - network

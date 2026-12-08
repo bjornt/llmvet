@@ -35,6 +35,7 @@ type Harness struct {
 	uiHandler http.Handler
 	cookie    *http.Cookie
 	mu        sync.Mutex
+	loginMu   sync.Mutex
 	clients   map[string]*http.Client
 }
 
@@ -144,8 +145,14 @@ func (h *Harness) Restart(opts Options) {
 func (h *Harness) Daemon() *daemon.Daemon { return h.daemon }
 
 // Login obtains a session cookie as `llmvet open` and the browser do.
+// Concurrent callers log in once.
 func (h *Harness) Login() {
 	h.T.Helper()
+	h.loginMu.Lock()
+	defer h.loginMu.Unlock()
+	if h.cookie != nil {
+		return
+	}
 	var out struct {
 		Code string `json:"code"`
 	}
@@ -234,7 +241,10 @@ func doJSON(t *testing.T, c *http.Client, method, url, bearer, body string, out 
 // API sends a request to the UI API as a logged-in browser page would.
 func (h *Harness) API(method, path, body string, out any) *httptest.ResponseRecorder {
 	h.T.Helper()
-	if h.cookie == nil {
+	h.loginMu.Lock()
+	logged := h.cookie != nil
+	h.loginMu.Unlock()
+	if !logged {
 		h.Login()
 	}
 	return h.RequestWith(method, path, body, map[string]string{"Cookie": h.cookie.String(), "Origin": h.UI}, out)

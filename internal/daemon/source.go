@@ -61,8 +61,8 @@ func (s *RemoteSource) Stack(ctx context.Context) (*review.Stack, error) {
 	r.Fingerprint = st.Fingerprint
 	r.StackVersion++
 	r.bump()
-	d.mu.Unlock()
 	d.persist(r)
+	d.mu.Unlock()
 	return cloneStack(st), nil
 }
 
