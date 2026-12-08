@@ -104,8 +104,10 @@ func TestDaemonRestartMidReview(t *testing.T) {
 	}
 	// The client reconnects by polling (within RetryEvery) and answers
 	// the stack request the prompt needs.
-	for range 100 {
-		if summary(t, h, id)["state"] == "open" {
+	// client_connected says the client polled again; the persisted state
+	// says open before that.
+	for range 200 {
+		if summary(t, h, id)["client_connected"] == true {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)

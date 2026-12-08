@@ -763,6 +763,9 @@ func TestSlowBodyIsCutOff(t *testing.T) {
 func TestConnectionCap(t *testing.T) {
 	h := llmvettest.Start(t, llmvettest.Options{MaxConnections: 2, ReadTimeout: 5 * time.Second})
 	defer h.Stop()
+	// The harness's start-up probe still holds a slot until the server
+	// has seen it close.
+	time.Sleep(100 * time.Millisecond)
 	var held []net.Conn
 	for range 2 {
 		c, err := net.Dial("unix", h.Client)

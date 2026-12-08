@@ -62,12 +62,13 @@ func review(t *testing.T, h *llmvettest.Harness, args []string, o client.Options
 		time.Sleep(300 * time.Millisecond)
 		t.Fatalf("the review never registered; client stderr: %q", errOut.String())
 	}
-	act(id)
+	// The client must still be running when the review is acted on.
 	select {
 	case code := <-done:
-		t.Fatalf("the client exited with %d while the review was open; stderr: %q", code, errOut.String())
+		t.Fatalf("the client exited with %d before the review was acted on; stderr: %q", code, errOut.String())
 	default:
 	}
+	act(id)
 	select {
 	case code := <-done:
 		return code, out.String(), errOut.String()
