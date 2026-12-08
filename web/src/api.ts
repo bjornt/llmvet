@@ -20,7 +20,8 @@ export function isUnauthorized(err: unknown): boolean {
 
 async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const res = await fetch(path, init);
-  if (res.ok) return res;
+  // A 304 answers a conditional request: the one it names is still current.
+  if (res.ok || res.status === 304) return res;
   const body = await res.json().catch(() => undefined);
   throw new ApiError(res.status, typeof body?.error === 'string' ? body.error : `request failed (${res.status})`);
 }

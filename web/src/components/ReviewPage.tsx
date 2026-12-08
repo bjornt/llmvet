@@ -54,6 +54,10 @@ export default function ReviewPage({ id, navigate }: Props) {
 
   const view = selectedView ?? defaultView(stack);
   const fingerprint = summary?.fingerprint ?? '';
+  // While the client is connected, an uncommitted view is asked for again
+  // every few seconds: the repository may have changed without the
+  // fingerprint noticing. A 304 keeps the shown diff.
+  const clientConnected = summary?.client_connected === true;
   usePolling(
     async (isCurrent) => {
       if (!view) return;
@@ -67,8 +71,8 @@ export default function ReviewPage({ id, navigate }: Props) {
         if (isCurrent()) report('view', err);
       }
     },
-    0,
-    [id, view, fingerprint, viewReload],
+    clientConnected ? 2000 : 0,
+    [id, view, fingerprint, viewReload, clientConnected],
   );
 
   const commentsVersion = summary?.comments_version;

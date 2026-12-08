@@ -172,13 +172,9 @@ export default function DiffViewer({
     return <EndScreen decision={decision} commentCount={comments.length} />;
   }
 
+  // A stale view or stack is one served while the client is away: the
+  // banner below says so.
   const warnings = [
-    ...(diff?.stale
-      ? ['This view was loaded before the client disconnected and may be out of date.']
-      : []),
-    ...(stack?.stale
-      ? ['The stack was loaded before the client disconnected and may be out of date.']
-      : []),
     ...(stack?.warnings ?? []),
     ...(diff?.warnings ?? []),
     ...(diff?.truncated ? ['The file list was cut short: not every changed file is shown.'] : []),
