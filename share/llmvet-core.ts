@@ -1,9 +1,10 @@
 /**
  * Shared llmvet core for the pi and oh-my-pi extensions.
  *
- * Owns the host-agnostic pieces: spawning the llmvet binary, surfacing the
- * review URL, waiting for the reviewer, and mapping the outcome to the
- * user-message / tool-result shapes each runtime expects.
+ * Owns the host-agnostic pieces: running the llmvet client against the
+ * running llmvet service, surfacing the review URL, reading the decision
+ * it prints as JSON, and mapping the outcome to the user-message /
+ * tool-result shapes each runtime expects.
  *
  * Host-specific concerns live in the thin per-runtime wrappers under
  * share/pi-extensions/ and share/oh-my-pi-extensions/:
@@ -21,14 +22,18 @@ import { spawn, type ChildProcess } from "node:child_process";
 
 export interface LlmvetResult {
 	stdout: string;
+	stderr: string;
 	exitCode: number;
+	/** The review was cancelled before llmvet exited on its own. */
+	cancelled: boolean;
 }
 
 export type LlmvetOutcome =
 	| { kind: "aborted" }
 	| { kind: "error"; message: string }
 	| { kind: "comments"; text: string }
-	| { kind: "approved" };
+	| { kind: "approved" }
+	| { kind: "approvedWithNotes"; text: string };
 
 /**
  * Minimal structural slice of the host ExtensionContext used by runReview.
@@ -55,12 +60,12 @@ export function startLlmvet(
 		rejectFn = reject;
 	});
 
-	const proc: ChildProcess = spawn("llmvet", [], {
+	const proc: ChildProcess = spawn("llmvet", ["--json"], {
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 
 	let stdout = "";
-	let stderrBuf = "";
+	let stderr = "";
 	let urlShown = false;
 
 	proc.stdout!.on("data", (data: Buffer) => {
@@ -68,11 +73,11 @@ export function startLlmvet(
 	});
 
 	proc.stderr!.on("data", (data: Buffer) => {
-		stderrBuf += data.toString();
+		stderr += data.toString();
 
 		// Look for the URL line (may span chunks)
 		if (!urlShown) {
-			const urlMatch = stderrBuf.match(/Open (http:\/\/[^\s]+) to review/);
+			const urlMatch = stderr.match(/review \S+ open at (\S+)/);
 			if (urlMatch) {
 				urlShown = true;
 				onUrl(urlMatch[1]);
@@ -83,11 +88,7 @@ export function startLlmvet(
 
 	proc.on("close", (code) => {
 		onStatus(undefined);
-		if (cancelled) {
-			resolveFn({ stdout: "", exitCode: 130 });
-		} else {
-			resolveFn({ stdout, exitCode: code ?? 0 });
-		}
+		resolveFn({ stdout, stderr, exitCode: code ?? 0, cancelled });
 	});
 
 	proc.on("error", (err) => {
@@ -103,21 +104,69 @@ export function startLlmvet(
 	});
 }
 
+/** The decision `llmvet --json` prints: the `decision` field says which. */
+interface LlmvetDecision {
+	decision: "submit" | "approve" | "discard";
+	text?: string;
+}
+
+const LLMVET_UPGRADE_MESSAGE =
+	"llmvet printed no decision as JSON: this integration needs llmvet 0.5 or newer. " +
+	"Upgrade llmvet, make sure it is first on PATH, and try again.";
+
+/**
+ * Read the outcome from what `llmvet --json` printed. The JSON decides the
+ * outcome; the exit code only tells an interrupted run (130 with nothing
+ * printed) from a failure.
+ */
+function readOutcome(result: LlmvetResult): LlmvetOutcome {
+	if (result.cancelled) return { kind: "aborted" };
+
+	const output = result.stdout.trim();
+	if (!output) {
+		// Exit 130 with no decision: the client was interrupted, which aborts the review.
+		if (result.exitCode === 130) return { kind: "aborted" };
+		return { kind: "error", message: failureMessage(result) };
+	}
+
+	let decision: unknown;
+	try {
+		decision = JSON.parse(output);
+	} catch {
+		return { kind: "error", message: LLMVET_UPGRADE_MESSAGE };
+	}
+	const parsed = decision as Partial<LlmvetDecision> | null;
+	const text = typeof parsed?.text === "string" ? parsed.text : "";
+
+	switch (parsed?.decision) {
+		case "submit":
+			return { kind: "comments", text };
+		case "approve":
+			return text ? { kind: "approvedWithNotes", text } : { kind: "approved" };
+		case "discard":
+			return { kind: "aborted" };
+		default:
+			return { kind: "error", message: LLMVET_UPGRADE_MESSAGE };
+	}
+}
+
+/** llmvet's own error lines, without the review URL it printed earlier. */
+function failureMessage(result: LlmvetResult): string {
+	// An llmvet older than 0.5 rejects --json as an unknown flag.
+	if (/flag provided but not defined/.test(result.stderr)) return LLMVET_UPGRADE_MESSAGE;
+	const lines = result.stderr
+		.split("\n")
+		.filter((line) => line !== "" && !/review \S+ open at \S+/.test(line));
+	return lines.length ? lines.join("\n") : `llmvet exited with code ${result.exitCode}`;
+}
+
 export async function runReview(ctx: LlmvetContext): Promise<LlmvetOutcome> {
 	try {
 		const proc = startLlmvet(
 			(url) => ctx.ui.notify(`Review URL: ${url}`, "info"),
 			(text) => ctx.ui.setStatus("llmvet", text),
 		);
-
-		const result = await proc;
-
-		if (result.exitCode === 130) return { kind: "aborted" };
-		if (result.exitCode !== 0) return { kind: "error", message: `llmvet exited with code ${result.exitCode}` };
-
-		const output = result.stdout.trim();
-		if (output) return { kind: "comments", text: output };
-		return { kind: "approved" };
+		return readOutcome(await proc);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		if (message.includes("ENOENT")) {
@@ -130,16 +179,18 @@ export async function runReview(ctx: LlmvetContext): Promise<LlmvetOutcome> {
 // --- Shared copy -----------------------------------------------------------
 
 export const LLMVET_TOOL_DESCRIPTION =
-	"Start a local web-based code review with llmvet. " +
-	"The tool blocks until the human reviewer submits comments or approves the diff. " +
+	"Run a human code review of the uncommitted changes with llmvet. " +
+	"The llmvet service must be running (`llmvet serve`, or the systemd user unit llmvet.socket). " +
+	"The tool shows the review URL, then blocks until the reviewer finishes: they submit comments " +
+	"to address, approve (with or without notes; no changes are required), or discard the review. " +
 	"Use this when the user asks to review changes or run llmvet.";
 
 export const LLMVET_ABORTED_USER_MESSAGE =
-	"The code review was aborted by the reviewer. No action needed.";
+	"The code review was discarded by the reviewer. No action needed.";
 export const LLMVET_APPROVED_USER_MESSAGE =
 	"The code review was approved with no comments. No changes needed.";
 
-export const LLMVET_ABORTED_TOOL_TEXT = "The code review was aborted by the reviewer.";
+export const LLMVET_ABORTED_TOOL_TEXT = "The code review was discarded by the reviewer.";
 export const LLMVET_APPROVED_TOOL_TEXT = "The code review was approved with no comments.";
 
 // --- Outcome mapping -------------------------------------------------------
@@ -159,6 +210,8 @@ export function llmvetCommandAction(outcome: LlmvetOutcome): LlmvetCommandAction
 			return { kind: "send", message: outcome.text };
 		case "approved":
 			return { kind: "send", message: LLMVET_APPROVED_USER_MESSAGE };
+		case "approvedWithNotes":
+			return { kind: "send", message: outcome.text };
 	}
 }
 
@@ -175,6 +228,10 @@ export interface LlmvetToolResult {
 
 /**
  * Build a tool result for a non-error review outcome.
+ *
+ * An approved-with-notes outcome carries action "approve", like a plain
+ * approval: the notes are the reviewer's text (it says so itself), not
+ * changes requested.
  *
  * Callers must handle the `error` outcome themselves (by throwing), since a
  * tool result cannot represent it.
@@ -198,6 +255,12 @@ export function llmvetToolResult(
 		case "approved":
 			return {
 				content: [{ type: "text", text: LLMVET_APPROVED_TOOL_TEXT }],
+				details: { action: "approve" },
+				...(options.terminate ? { terminate: true } : {}),
+			};
+		case "approvedWithNotes":
+			return {
+				content: [{ type: "text", text: outcome.text }],
 				details: { action: "approve" },
 				...(options.terminate ? { terminate: true } : {}),
 			};

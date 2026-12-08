@@ -1,12 +1,13 @@
 // Package mcp implements a minimal MCP (Model Context Protocol) stdio server
 // that exposes the llmvet code-review tools.
 //
-// Two tools are exposed:
+// The MCP server is a client of the llmvet daemon, running where the
+// repository is. Two tools are exposed:
 //
-//   - start_review: binds the review HTTP server, opens the browser, returns
-//     the URL immediately.
-//   - wait_for_review: blocks until the human reviewer submits, approves, or
-//     aborts, then returns the result.
+//   - start_review: registers a review with the daemon and returns the
+//     URL immediately.
+//   - wait_for_review: blocks until the human reviewer submits, approves,
+//     or discards, then returns the decision's text.
 //
 // The split exists because Claude Code currently does not surface MCP
 // progress notifications (see anthropics/claude-code#51713), so the only way
@@ -23,14 +24,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"sync"
 
-	"llmvet/internal/assets"
-	"llmvet/internal/browser"
-	"llmvet/internal/review"
-	"llmvet/internal/server"
+	"llmvet/internal/client"
 )
 
 // Run starts the MCP stdio server and blocks until stdin is closed or ctx is
@@ -48,12 +45,12 @@ type mcpServer struct {
 	pending *pendingReview
 }
 
-// pendingReview tracks an in-flight review server started by start_review and
-// awaited by wait_for_review.
+// pendingReview is the review started by start_review and awaited by
+// wait_for_review.
 type pendingReview struct {
-	url    string
-	result <-chan server.Result
-	cancel context.CancelFunc
+	url     string
+	session *client.Session
+	cancel  context.CancelFunc
 }
 
 // JSON-RPC 2.0 types
@@ -226,135 +223,107 @@ func toolDefs() []toolDef {
 	return []toolDef{
 		{
 			Name: "start_review",
-			Description: "Start a local web-based code review with llmvet. " +
-				"Binds an HTTP server on 127.0.0.1, opens the user's browser at the review URL, and returns immediately. " +
+			Description: "Start a code review with llmvet. " +
+				"Registers the repository's uncommitted changes with the llmvet service and returns the review's URL immediately. " +
 				"After calling this tool you MUST display the returned review URL to the user as plain text in your response, " +
-				"so they can open it manually if their browser did not launch automatically. " +
+				"so they can open it in their browser. " +
 				"Then you MUST call `wait_for_review` next, unless the user has told you to do otherwise — " +
-				"that is the tool that blocks until the human reviewer leaves comments or approves the diff. " +
+				"that is the tool that blocks until the human reviewer leaves comments or approves the changes. " +
 				"Use this when the user asks to review changes, run a code review, or requests human-in-the-loop review.",
 			InputSchema: emptySchema,
 		},
 		{
 			Name: "wait_for_review",
-			Description: "Block until the human reviewer leaves comments or approves the diff in the llmvet UI started by `start_review`. " +
-				"Returns either the reviewer's comments (which you should address one by one), an approval message, or an abort. " +
+			Description: "Block until the human reviewer leaves comments on or approves the changes in the review started by `start_review`. " +
+				"Returns the reviewer's text: comments to address one by one, an approval with notes (no changes required), or a message saying the review was discarded. " +
 				"Call this immediately after `start_review`.",
 			InputSchema: emptySchema,
 		},
 	}
 }
 
-// startReview binds a review server, opens the browser, and returns the URL
-// immediately. The Serve goroutine runs in the background; wait_for_review
-// consumes its result.
+// startReview registers a review with the daemon and returns its URL at
+// once; the client loop runs in the background for wait_for_review.
 func (s *mcpServer) startReview(parentCtx context.Context) toolCallResult {
-	// Supersede any prior pending review so we don't leak a stale server.
+	// Supersede any prior pending review so it doesn't leak.
 	s.mu.Lock()
 	if s.pending != nil {
-		s.pending.cancel()
+		s.pending.session.Abort()
 		s.pending = nil
 	}
 	s.mu.Unlock()
 
-	src, err := review.OpenGitSource(parentCtx, review.Scope{})
+	ctx, cancel := context.WithCancel(parentCtx)
+	session, err := client.Start(ctx, client.Options{Version: s.version}, nil)
 	if err != nil {
+		cancel()
 		return toolCallResult{
-			Content: []contentBlock{{Type: "text", Text: fmt.Sprintf("Failed to open the repository: %v", err)}},
+			Content: []contentBlock{{Type: "text", Text: fmt.Sprintf("Failed to start the review: %v", err)}},
 			IsError: true,
 		}
 	}
-	srv := server.New(src, assets.FS())
-	addr := net.JoinHostPort("127.0.0.1", "0")
-	if err := srv.Listen(addr); err != nil {
-		_ = src.Close()
-		return toolCallResult{
-			Content: []contentBlock{{Type: "text", Text: fmt.Sprintf("Failed to bind: %v", err)}},
-			IsError: true,
-		}
-	}
-
-	url := srv.URL()
-	fmt.Fprintf(os.Stderr, "Open %s to review\n", url)
-	browser.Open(url)
-
-	serveCtx, cancel := context.WithCancel(parentCtx)
-	resultCh := make(chan server.Result, 1)
-	go func() {
-		defer src.Close()
-		resultCh <- srv.Serve(serveCtx)
-	}()
-
 	s.mu.Lock()
-	s.pending = &pendingReview{
-		url:    url,
-		result: resultCh,
-		cancel: cancel,
-	}
+	s.pending = &pendingReview{url: session.URL, session: session, cancel: cancel}
 	s.mu.Unlock()
 
 	text := fmt.Sprintf(
-		"Code review server started at %s. The browser has been opened to that URL. "+
-			"Now call `wait_for_review` to wait for the reviewer to leave comments or approve the diff "+
+		"Code review open at %s. Show this URL to the user. "+
+			"Now call `wait_for_review` to wait for the reviewer to leave comments or approve the changes "+
 			"(unless the user has asked you to do otherwise).",
-		url,
+		session.URL,
 	)
-	return toolCallResult{
-		Content: []contentBlock{{Type: "text", Text: text}},
-	}
+	return toolCallResult{Content: []contentBlock{{Type: "text", Text: text}}}
 }
 
-// waitForReview blocks on the most recently started review and returns the
-// formatted result. If progressToken is non-empty, a notifications/progress
-// message carrying the review URL is emitted before blocking, so harnesses
-// that surface progress notifications can show it during the wait.
+// waitForReview returns the decision of the most recently started review.
+// If progressToken is set, a notifications/progress message carrying the
+// review URL is emitted first, for harnesses that surface progress.
 func (s *mcpServer) waitForReview(ctx context.Context, progressToken json.RawMessage) toolCallResult {
 	s.mu.Lock()
 	p := s.pending
 	s.mu.Unlock()
-
 	if p == nil {
 		return toolCallResult{
 			Content: []contentBlock{{Type: "text", Text: "No code review in progress. Call `start_review` first."}},
 			IsError: true,
 		}
 	}
-
 	if len(progressToken) > 0 {
 		s.sendNotification("notifications/progress", progressParams{
 			ProgressToken: progressToken,
-			Progress:      0,
-			Message:       fmt.Sprintf("Review server at %s", p.url),
+			Message:       fmt.Sprintf("Review open at %s", p.url),
 		})
 	}
-
-	var result server.Result
-	select {
-	case result = <-p.result:
-	case <-ctx.Done():
-		p.cancel()
-		result = <-p.result
-	}
-
+	go func() {
+		<-ctx.Done()
+		p.session.Abort()
+	}()
+	res := p.session.Wait()
 	s.mu.Lock()
 	if s.pending == p {
 		s.pending = nil
 	}
 	s.mu.Unlock()
-
-	switch result.Action {
-	case server.ActionSubmit:
+	p.cancel()
+	if res.Err != nil {
 		return toolCallResult{
-			Content: []contentBlock{{Type: "text", Text: server.FormatPrompt(result.Comments)}},
+			Content: []contentBlock{{Type: "text", Text: fmt.Sprintf("The review failed: %v", res.Err)}},
+			IsError: true,
 		}
-	case server.ActionApprove:
-		return toolCallResult{
-			Content: []contentBlock{{Type: "text", Text: "The code review was approved with no comments. No changes needed."}},
+	}
+	dec := res.Decision
+	if dec == nil {
+		return toolCallResult{Content: []contentBlock{{Type: "text", Text: "The code review was aborted by the reviewer."}}}
+	}
+	switch dec.Kind {
+	case "submit", "approve":
+		text := dec.Text
+		if text == "" {
+			text = "The code review was approved with no comments. No changes needed."
 		}
+		return toolCallResult{Content: []contentBlock{{Type: "text", Text: text}}}
 	default:
-		return toolCallResult{
-			Content: []contentBlock{{Type: "text", Text: "The code review was aborted by the reviewer."}},
-		}
+		return toolCallResult{Content: []contentBlock{{Type: "text", Text: "The code review was discarded by the reviewer."}}}
 	}
 }
 

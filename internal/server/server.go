@@ -1,320 +1,482 @@
-// Package server hosts the local HTTP API and serves the embedded SPA.
-//
-// Lifecycle: a single review cycle creates one Server, calls Listen to bind a
-// socket, then Serve to run until either an API endpoint signals a result
-// (submit/approve) or the supplied context is cancelled (SIGINT/SIGTERM). The
-// returned Result tells the caller what to do on its way out — write the
-// review prompt to stdout, exit silently, or report an aborted review.
+// Package server hosts the review UI's HTTP API on the daemon's UI
+// listener and serves the embedded frontend. Every API request needs the
+// session cookie `llmvet open` logs in with, names the server by a
+// loopback address, and, when it changes state, comes from the UI's own
+// origin.
 package server
 
 import (
-	"context"
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"llmvet/internal/diff"
+	"llmvet/internal/daemon"
 	"llmvet/internal/review"
 )
 
-// Action is what triggered the server to shut down.
-type Action int
+// CookieName is the session cookie's name.
+const CookieName = "llmvet_session"
 
-const (
-	// ActionAborted means the server stopped without a user decision
-	// (Ctrl-C, SIGTERM, browser closed without acting).
-	ActionAborted Action = iota
-	// ActionSubmit means the user submitted a review with comments.
-	ActionSubmit
-	// ActionApprove means the user approved the diff without changes.
-	ActionApprove
-)
-
-// Comment is one inline review comment, as posted to /api/submit.
-type Comment struct {
-	File string `json:"file"`
-	Line int    `json:"line"`
-	Side string `json:"side"`
-	Body string `json:"body"`
-}
-
-// Result is what Serve returns once the server has shut down.
-type Result struct {
-	Action   Action
-	Comments []Comment
-}
-
-// Server owns the HTTP listener and the shutdown plumbing.
+// Server serves the UI API and the frontend.
 type Server struct {
-	source review.Source
+	d      *daemon.Daemon
 	assets fs.FS
-
-	httpServer *http.Server
-	listener   net.Listener
-	listenIP   string // the address Listen bound, "" before then
-	port       string // the port Listen bound
-	resultCh   chan Result
-	once       sync.Once
+	index  []byte
+	// uiHost is the address the UI is bound to, "" when not an IP literal
+	// or localhost; such a bind accepts its own name in Host.
+	uiHost     string
+	devOrigins map[string]bool
 }
 
-// New constructs a Server but does not bind a socket yet — call Listen. The
-// source provides the diffs; production wiring passes a review.GitSource.
-func New(source review.Source, assets fs.FS) *Server {
-	s := &Server{
-		source:   source,
-		assets:   assets,
-		resultCh: make(chan Result, 1),
-	}
-	s.httpServer = &http.Server{Handler: s.routes()}
-	return s
-}
-
-// Listen binds a TCP socket on addr. Use ":0" or "127.0.0.1:0" for a random
-// free port; query the assigned port via Addr afterwards. Until Listen has
-// succeeded, every request is refused: there is no host to check against.
-func (s *Server) Listen(addr string) error {
-	ln, err := net.Listen("tcp", addr)
+// New builds a server over the daemon. assets is the embedded frontend.
+func New(d *daemon.Daemon, assets fs.FS, devOrigins []string) (*Server, error) {
+	index, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("frontend bundle: %w", err)
 	}
-	s.listener = ln
-	host, port, err := net.SplitHostPort(ln.Addr().String())
-	if err != nil {
-		_ = ln.Close()
-		return err
+	s := &Server{d: d, assets: assets, index: index, devOrigins: map[string]bool{}}
+	for _, o := range devOrigins {
+		s.devOrigins[strings.TrimSuffix(o, "/")] = true
 	}
-	s.listenIP, s.port = host, port
-	return nil
-}
-
-// Addr returns the bound socket address, e.g. "127.0.0.1:54321". Only valid
-// after Listen has succeeded.
-func (s *Server) Addr() string {
-	return s.listener.Addr().String()
-}
-
-// URL returns the URL a browser opens: the bound address, except that a
-// socket bound to every interface is named by a loopback address.
-func (s *Server) URL() string {
-	host := s.listenIP
-	if unspecifiedIP(host) {
-		host = "127.0.0.1"
-	}
-	return "http://" + net.JoinHostPort(host, s.port) + "/"
-}
-
-// AltURLs returns the other URLs a socket bound to every interface answers
-// on: the machine's addresses other than loopback and unspecified ones. A
-// socket bound to one address has none.
-func (s *Server) AltURLs() []string {
-	if !unspecifiedIP(s.listenIP) {
-		return nil
-	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return nil
-	}
-	var urls []string
-	for _, addr := range addrs {
-		ipNet, ok := addr.(*net.IPNet)
-		if !ok {
-			continue
+	if host, _, err := net.SplitHostPort(d.UIAddr()); err == nil {
+		if net.ParseIP(host) != nil {
+			s.uiHost = host
 		}
-		ip := ipNet.IP
-		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() {
-			continue
-		}
-		urls = append(urls, "http://"+net.JoinHostPort(ip.String(), s.port)+"/")
 	}
-	return urls
+	return s, nil
 }
 
-// Serve runs the HTTP server until either ctx is cancelled or an API endpoint
-// records a Result. After either, it shuts the server down gracefully and
-// returns the Result. Serve must be called exactly once per Server.
-func (s *Server) Serve(ctx context.Context) Result {
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- s.httpServer.Serve(s.listener) }()
-
-	var result Result
-	select {
-	case result = <-s.resultCh:
-	case <-ctx.Done():
-		result = Result{Action: ActionAborted}
-	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = s.httpServer.Shutdown(shutdownCtx)
-	<-serveErr
-	return result
-}
-
-// Handler exposes the routing for tests; production code uses Serve.
+// Handler returns the server's handler.
 func (s *Server) Handler() http.Handler {
-	return s.routes()
-}
-
-func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/diff", s.handleDiff)
-	mux.HandleFunc("/api/submit", s.handleSubmit)
-	mux.HandleFunc("/api/approve", s.handleApprove)
-	mux.Handle("/", http.FileServer(http.FS(s.assets)))
-	// Every request, assets included, must target this server from its own
-	// page: a request forged by another web page in the reviewer's browser
-	// (DNS rebinding, a cross-site approval) is refused before it is routed.
+	mux.HandleFunc("GET /api/reviews", s.listReviews)
+	mux.HandleFunc("GET /api/reviews/{id}", s.review)
+	mux.HandleFunc("GET /api/reviews/{id}/stack", s.stack)
+	mux.HandleFunc("GET /api/reviews/{id}/history", s.history)
+	mux.HandleFunc("GET /api/reviews/{id}/view", s.view)
+	mux.HandleFunc("GET /api/reviews/{id}/comments", s.comments)
+	mux.HandleFunc("POST /api/reviews/{id}/comments", s.createComment)
+	mux.HandleFunc("PATCH /api/reviews/{id}/comments/{cid}", s.editComment)
+	mux.HandleFunc("DELETE /api/reviews/{id}/comments/{cid}", s.deleteComment)
+	mux.HandleFunc("GET /api/reviews/{id}/prompt", s.prompt)
+	mux.HandleFunc("GET /api/reviews/{id}/blobs/{oid}", s.blob)
+	mux.HandleFunc("POST /api/reviews/{id}/finish", s.finish)
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("GET /api/session", s.session)
+	mux.HandleFunc("/", s.spa)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.fromOwnPage(r) {
-			http.Error(w, "forbidden", http.StatusForbidden)
+		s.headers(w)
+		if !s.hostOK(r) {
+			s.fail(w, http.StatusForbidden, "forbidden: name the server by 127.0.0.1, localhost or [::1]")
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !s.originOK(r) {
+			s.fail(w, http.StatusForbidden, "forbidden: the request's origin isn't the UI's")
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/login" && !s.sessionOK(r) {
+			s.fail(w, http.StatusUnauthorized, "not logged in: run `llmvet open`")
 			return
 		}
 		mux.ServeHTTP(w, r)
 	})
 }
 
-// fromOwnPage reports whether a request names this server the way a browser
-// can only reach the local machine: by an IP literal or localhost, on any
-// port (a wildcard bind answers on the machine's own addresses and a port
-// forward names another port), and, when a browser sent an Origin, whether it
-// comes from the page it serves. Every other hostname is refused: an attacker
-// needs one for DNS rebinding.
-func (s *Server) fromOwnPage(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(r.Host)
-	if err != nil || !localHost(host) {
-		return false
-	}
-	if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
-		return false
-	}
-	return true
+// headers sets what every answer carries.
+func (s *Server) headers(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
 }
 
-// localHost reports whether host is localhost or an IP literal, an IPv6
-// zone included.
-func localHost(host string) bool {
+// hostOK reports whether the request names the server as only this machine
+// can: a loopback name or the address the UI is bound to, on its port.
+// Any other name could be a rebound DNS entry.
+func (s *Server) hostOK(r *http.Request) bool {
+	host, port, err := net.SplitHostPort(r.Host)
+	if err != nil || port != s.port() {
+		return false
+	}
 	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	if noZone, _, ok := strings.Cut(host, "%"); ok {
 		host = noZone
 	}
-	return net.ParseIP(host) != nil
-}
-
-// unspecifiedIP reports whether an address binds every interface.
-func unspecifiedIP(host string) bool {
-	return host == "" || host == "0.0.0.0" || host == "::"
-}
-
-// signal records the first result produced by any handler. Subsequent calls
-// are dropped — once the user has acted, the server is on its way out and any
-// further requests (e.g. a stale tab) should be ignored.
-func (s *Server) signal(r Result) {
-	s.once.Do(func() { s.resultCh <- r })
-}
-
-// interimDiff is the JSON the current frontend reads from /api/diff.
-// Interim, deleted in phase 2 with /api/diff itself: the UI API returns a
-// ViewDiff then.
-type interimDiff struct {
-	Staged    bool        `json:"staged"`
-	Files     []diff.File `json:"files"`
-	Untracked []string    `json:"untracked,omitempty"`
-}
-
-// handleDiff answers GET /api/diff?staged= with the staged or unstaged view.
-// Interim mapping, deleted in phase 2: views are addressed by name then.
-func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
 	}
-	staged, err := parseBool(r.URL.Query().Get("staged"))
+	return ip.IsLoopback() || (s.uiHost != "" && s.uiHost != "0.0.0.0" && s.uiHost != "::" && ip.String() == s.uiHost)
+}
+
+func (s *Server) port() string {
+	_, port, _ := net.SplitHostPort(s.d.UIAddr())
+	return port
+}
+
+// originOK reports whether a state-changing request comes from the UI's
+// own origin, or one named by --dev-origin.
+func (s *Server) originOK(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if origin == scheme+"://"+r.Host {
+		return true
+	}
+	return s.devOrigins[origin]
+}
+
+func (s *Server) sessionOK(r *http.Request) bool {
+	c, err := r.Cookie(CookieName)
+	return err == nil && s.d.SessionOK(c.Value)
+}
+
+// fail answers an API error as JSON.
+func (s *Server) fail(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(struct {
+		Error string `json:"error"`
+	}{Error: message})
+}
+
+// write answers with JSON.
+func write(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// serveData answers a JSON encoder's bytes, as a decision's stored JSON.
+func serveJSON(w http.ResponseWriter, raw []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(append(append([]byte(nil), raw...), '\n'))
+}
+
+// readBody decodes a small JSON body strictly.
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		s.fail(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+// reviewOf returns the review a path names.
+func (s *Server) reviewOf(w http.ResponseWriter, r *http.Request) *daemon.Review {
+	rv, err := s.d.Review(r.PathValue("id"))
 	if err != nil {
-		http.Error(w, "invalid staged parameter", http.StatusBadRequest)
+		s.fail(w, http.StatusNotFound, "unknown review")
+		return nil
+	}
+	return rv
+}
+
+// sourceError maps a Source's error to an API answer.
+func (s *Server) sourceError(w http.ResponseWriter, err error) {
+	var we *daemon.WireError
+	switch {
+	case errors.Is(err, daemon.ErrClientDisconnected):
+		s.fail(w, http.StatusServiceUnavailable, "client disconnected")
+	case errors.Is(err, daemon.ErrRequestTimeout):
+		s.fail(w, http.StatusGatewayTimeout, "the client did not answer")
+	case errors.As(err, &we):
+		switch we.Code {
+		case "bad_view", "invalid_response":
+			s.fail(w, http.StatusBadRequest, we.Message)
+		case "not_found":
+			s.fail(w, http.StatusNotFound, we.Message)
+		default:
+			s.fail(w, http.StatusBadGateway, we.Message)
+		}
+	default:
+		s.fail(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func (s *Server) listReviews(w http.ResponseWriter, r *http.Request) {
+	write(w, http.StatusOK, s.d.Summaries())
+}
+
+func (s *Server) review(w http.ResponseWriter, r *http.Request) {
+	if rv := s.reviewOf(w, r); rv != nil {
+		write(w, http.StatusOK, s.d.Summary(rv))
+	}
+}
+
+func (s *Server) stack(w http.ResponseWriter, r *http.Request) {
+	rv := s.reviewOf(w, r)
+	if rv == nil {
 		return
 	}
-	view := review.View{Kind: review.ViewUnstaged}
-	if staged {
-		view.Kind = review.ViewStaged
-	}
-	vd, err := s.source.Diff(r.Context(), view, review.DiffOptions{Context: review.DefaultContext})
+	st, err := s.d.Source(rv).Stack(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		s.sourceError(w, err)
 		return
 	}
-	if vd.TooLarge {
-		http.Error(w, "diff too large", http.StatusRequestEntityTooLarge)
+	write(w, http.StatusOK, st)
+}
+
+func (s *Server) history(w http.ResponseWriter, r *http.Request) {
+	rv := s.reviewOf(w, r)
+	if rv == nil {
+		return
+	}
+	q := r.URL.Query()
+	limit, err := strconv.Atoi(q.Get("limit"))
+	if q.Get("limit") == "" {
+		limit = 50
+	} else if err != nil {
+		s.fail(w, http.StatusBadRequest, "limit must be a number")
+		return
+	}
+	commits, more, err := s.d.Source(rv).History(r.Context(), q.Get("before"), limit)
+	if err != nil {
+		s.sourceError(w, err)
+		return
+	}
+	write(w, http.StatusOK, struct {
+		Commits []review.Commit `json:"commits"`
+		More    bool            `json:"more"`
+	}{Commits: commits, More: more})
+}
+
+// view answers a view's diff, with If-None-Match.
+func (s *Server) view(w http.ResponseWriter, r *http.Request) {
+	rv := s.reviewOf(w, r)
+	if rv == nil {
+		return
+	}
+	q := r.URL.Query()
+	opts := review.DiffOptions{Context: review.DefaultContext}
+	if c := q.Get("context"); c != "" {
+		n, err := strconv.Atoi(c)
+		if err != nil {
+			s.fail(w, http.StatusBadRequest, "context must be a number")
+			return
+		}
+		opts.Context = n
+	}
+	if ws := q.Get("whitespace"); ws != "" {
+		if ws != review.WhitespaceIgnore {
+			s.fail(w, http.StatusBadRequest, "unknown whitespace option")
+			return
+		}
+		opts.Whitespace = ws
+	}
+	v, err := review.ParseView(q.Get("v"), rv.HashLen)
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "malformed view")
+		return
+	}
+	vd, err := s.d.Source(rv).Diff(r.Context(), v, opts)
+	if err != nil {
+		s.sourceError(w, err)
+		return
+	}
+	if match := r.Header.Get("If-None-Match"); match != "" && strings.Trim(match, `"`) == strings.Trim(vd.ETag, `"`) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("ETag", vd.ETag)
+	write(w, http.StatusOK, vd)
+}
+
+func (s *Server) comments(w http.ResponseWriter, r *http.Request) {
+	if rv := s.reviewOf(w, r); rv != nil {
+		write(w, http.StatusOK, s.d.Comments(rv))
+	}
+}
+
+func (s *Server) createComment(w http.ResponseWriter, r *http.Request) {
+	rv := s.reviewOf(w, r)
+	if rv == nil {
+		return
+	}
+	var in daemon.CommentInput
+	if !s.readBody(w, r, &in) {
+		return
+	}
+	c, err := s.d.CreateComment(rv, in)
+	if err != nil {
+		s.apiError(w, err)
+		return
+	}
+	write(w, http.StatusCreated, c)
+}
+
+func (s *Server) editComment(w http.ResponseWriter, r *http.Request) {
+	rv := s.reviewOf(w, r)
+	if rv == nil {
+		return
+	}
+	var in struct {
+		Body string `json:"body"`
+	}
+	if !s.readBody(w, r, &in) {
+		return
+	}
+	c, err := s.d.EditComment(rv, r.PathValue("cid"), in.Body)
+	if err != nil {
+		s.apiError(w, err)
+		return
+	}
+	write(w, http.StatusOK, c)
+}
+
+func (s *Server) deleteComment(w http.ResponseWriter, r *http.Request) {
+	rv := s.reviewOf(w, r)
+	if rv == nil {
+		return
+	}
+	if err := s.d.DeleteComment(rv, r.PathValue("cid")); err != nil {
+		s.apiError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
+	rv := s.reviewOf(w, r)
+	if rv == nil {
+		return
+	}
+	kind := r.URL.Query().Get("decision")
+	if kind != "submit" && kind != "approve" {
+		s.fail(w, http.StatusBadRequest, "decision must be submit or approve")
+		return
+	}
+	text, err := s.d.Prompt(rv, kind)
+	if err != nil {
+		s.apiError(w, err)
+		return
+	}
+	write(w, http.StatusOK, struct {
+		Text string `json:"text"`
+	}{Text: text})
+}
+
+// blob answers one file version the review already holds, for expanding
+// context. Only an id that appears in a view of this review is served.
+func (s *Server) blob(w http.ResponseWriter, r *http.Request) {
+	rv := s.reviewOf(w, r)
+	if rv == nil {
+		return
+	}
+	b, ok := s.d.Blob(rv, r.PathValue("oid"))
+	if !ok {
+		s.fail(w, http.StatusNotFound, "unknown blob")
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	_, _ = w.Write(b)
+}
+
+func (s *Server) finish(w http.ResponseWriter, r *http.Request) {
+	rv := s.reviewOf(w, r)
+	if rv == nil {
+		return
+	}
+	var in struct {
+		Decision string `json:"decision"`
+	}
+	if !s.readBody(w, r, &in) {
+		return
+	}
+	dec, err := s.d.Finish(rv, in.Decision)
+	if err != nil {
+		s.apiError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(toInterim(vd, staged)); err != nil {
-		// Response is already partially flushed; nothing useful to do.
-		return
-	}
+	_, _ = w.Write(dec.JSON)
 }
 
-// toInterim maps a view's files to the shape the current frontend reads.
-// Files the frontend can't render (binary, special, nested or too large) get
-// its binary placeholder.
-func toInterim(vd *review.ViewDiff, staged bool) interimDiff {
-	out := interimDiff{Staged: staged, Files: make([]diff.File, 0, len(vd.Files))}
-	for _, f := range vd.Files {
-		switch f.Kind {
-		case diff.KindBinary, diff.KindSpecial, diff.KindNested, diff.KindTooLarge:
-			f.Binary = true
-		}
-		if f.Status == diff.StatusUnmerged {
-			// The current frontend knows no unmerged status.
-			f.Status = diff.StatusModified
-		}
-		if f.Untracked {
-			out.Untracked = append(out.Untracked, f.Path)
-		}
-		out.Files = append(out.Files, f)
-	}
-	return out
-}
-
-// handleSubmit records the review's comments and ends the review. Only a
-// POST changes state; nothing here can be triggered by a cross-site GET.
-func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+// apiError answers an error from the daemon with its status.
+func (s *Server) apiError(w http.ResponseWriter, err error) {
+	var ae *daemon.APIError
+	if errors.As(err, &ae) {
+		s.fail(w, ae.Status, ae.Message)
 		return
 	}
-	var body struct {
-		Comments []Comment `json:"comments"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-	s.signal(Result{Action: ActionSubmit, Comments: body.Comments})
+	s.sourceError(w, err)
 }
 
-// handleApprove ends the review without comments. Only a POST approves; a
-// GET never changes state.
-func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+// login redeems a one-time login code for a session cookie.
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if !s.readBody(w, r, &in) {
 		return
 	}
-	w.WriteHeader(http.StatusOK)
-	s.signal(Result{Action: ActionApprove})
+	session, ok := s.d.LoginCode(in.Code)
+	if !ok {
+		s.fail(w, http.StatusForbidden, "unknown or expired login code: run `llmvet open`")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: CookieName, Value: session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	write(w, http.StatusOK, struct{}{})
 }
 
-// parseBool accepts "" (false), "true", "false", "1", "0".
-func parseBool(s string) (bool, error) {
-	if s == "" {
-		return false, nil
+// session reports whether the request is logged in.
+func (s *Server) session(w http.ResponseWriter, r *http.Request) {
+	write(w, http.StatusOK, struct {
+		OK bool `json:"ok"`
+	}{OK: s.sessionOK(r)})
+}
+
+// spa serves the frontend: a file of the bundle, or index.html for every
+// other path (the app routes itself).
+func (s *Server) spa(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
 	}
-	return strconv.ParseBool(s)
+	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	if name == "" || name == "." || name == "index.html" {
+		s.spaIndex(w)
+		return
+	}
+	b, err := fs.ReadFile(s.assets, name)
+	if err != nil {
+		s.spaIndex(w)
+		return
+	}
+	ct := mime.TypeByExtension(path.Ext(name))
+	if strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".mjs") {
+		ct = "text/javascript; charset=utf-8"
+	}
+	if ct == "" {
+		ct = http.DetectContentType(b)
+	}
+	w.Header().Set("Content-Type", ct)
+	// Assets are named by their content hash and may be cached.
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
+}
+
+func (s *Server) spaIndex(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(s.index)
 }

@@ -29,10 +29,11 @@ func (s *GitSource) Diff(ctx context.Context, v View, opts DiffOptions) (*ViewDi
 	worktree := false // whether the new side of changed files is the working tree
 	switch v.Kind {
 	case ViewCommits:
-		parent, label, description, err := s.commitsView(ctx, v)
+		parent, label, description, count, err := s.commitsView(ctx, v)
 		if err != nil {
 			return nil, err
 		}
+		vd.Commits = count
 		vd.Label, vd.Description = label, description
 		vd.Old = s.commitVersion(parent)
 		vd.New = Version{Kind: VersionCommit, SHA: v.To}
@@ -190,15 +191,15 @@ func (s *GitSource) commitVersion(sha string) Version {
 // commitsView validates a commits view and returns the commit its diff starts
 // from (the first parent of From, or "" for a root), its label and its
 // description. From must lie on To's first-parent chain.
-func (s *GitSource) commitsView(ctx context.Context, v View) (string, string, string, error) {
+func (s *GitSource) commitsView(ctx context.Context, v View) (parent, label, description string, count int, err error) {
 	if !s.g.ValidID(v.From) || !s.g.ValidID(v.To) {
-		return "", "", "", fmt.Errorf("unknown view %q", v.String())
+		return "", "", "", 0, fmt.Errorf("unknown view %q", v.String())
 	}
 	chain, err := s.firstParentChain(ctx, v.To)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", 0, err
 	}
-	count := 0
+	count = 0
 	for i, sha := range chain {
 		if sha == v.From {
 			count = i + 1
@@ -206,23 +207,23 @@ func (s *GitSource) commitsView(ctx context.Context, v View) (string, string, st
 		}
 	}
 	if count == 0 {
-		return "", "", "", fmt.Errorf("commit %s is not a first-parent ancestor of %s", v.From, v.To)
+		return "", "", "", 0, fmt.Errorf("commit %s is not a first-parent ancestor of %s", v.From, v.To)
 	}
-	parent := s.parentOf(ctx, v.From)
+	parent = s.parentOf(ctx, v.From)
 	to, err := s.commit(ctx, v.To)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", 0, err
 	}
 	span := to.Short
 	if count == 1 {
-		return parent, to.Short + " " + to.Subject, fmt.Sprintf("1 commit %s; uncommitted changes not included", span), nil
+		return parent, to.Short + " " + to.Subject, fmt.Sprintf("1 commit %s; uncommitted changes not included", span), count, nil
 	}
 	from, err := s.commit(ctx, v.From)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", 0, err
 	}
 	span = from.Short + "–" + to.Short
-	return parent, fmt.Sprintf("%s (%d commits)", span, count), fmt.Sprintf("%d commits %s; uncommitted changes not included", count, span), nil
+	return parent, fmt.Sprintf("%s (%d commits)", span, count), fmt.Sprintf("%d commits %s; uncommitted changes not included", count, span), count, nil
 }
 
 // addWorktree completes a diff whose new side is the working tree: it reads

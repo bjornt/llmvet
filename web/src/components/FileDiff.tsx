@@ -8,7 +8,7 @@ import {
     computeNewLineNumber,
 } from "react-diff-view";
 import type { HunkData, ChangeData, RenderGutter } from "react-diff-view";
-import type { File, ReviewComment, ComposerState } from "../types";
+import type { File, Comment, ComposerTarget, Side } from "../types";
 import {
     mapDiffType,
     mapHunk,
@@ -20,38 +20,33 @@ import CommentComposer from "./CommentComposer";
 interface FileDiffProps {
     file: File;
     viewType: "unified" | "split";
-    comments: ReviewComment[];
-    composerState: ComposerState | null;
-    onStartComposer: (
-        file: string,
-        changeKey: string,
-        line: number,
-        side: "old" | "new",
-    ) => void;
-    onSaveComment: (
-        file: string,
-        changeKey: string,
-        line: number,
-        side: "old" | "new",
-        body: string,
-    ) => void;
-    onEditComment: (localId: string, body: string) => void;
-    onDeleteComment: (localId: string) => void;
+    commentsByKey: Map<string, Comment[]>;
+    composer: ComposerTarget | null;
+    onStartComposer: (target: ComposerTarget) => void;
+    onSaveComment: (target: ComposerTarget, body: string) => Promise<boolean>;
+    onDeleteComment: (cid: string) => Promise<void>;
     onCancelComposer: () => void;
-    onStartEdit: (comment: ReviewComment) => void;
+}
+
+// commentKey addresses a comment by the line it anchors: path, side, line number.
+function commentKey(path: string, side: Side, line: number): string {
+    return `${path}|${side}|${line}`;
+}
+
+function commentLabel(c: Comment): string {
+    const kind = c.line_kinds === "removed" ? "Removed" : c.line_kinds === "added" ? "Added" : "";
+    return `${kind} line ${c.start_line}${c.outdated ? " (outdated)" : ""}`.trim();
 }
 
 export default function FileDiff({
     file,
     viewType,
-    comments,
-    composerState,
+    commentsByKey,
+    composer,
     onStartComposer,
     onSaveComment,
-    onEditComment,
     onDeleteComment,
     onCancelComposer,
-    onStartEdit,
 }: FileDiffProps) {
     const { hunks, diffType, tokens } = useMemo(() => {
         const hunks: HunkData[] = file.hunks.map(mapHunk);
@@ -61,43 +56,39 @@ export default function FileDiff({
         return { hunks, diffType, tokens };
     }, [file]);
 
-    const commentsByKey = useMemo(() => {
-        const map: Record<string, ReviewComment[]> = {};
-        for (const c of comments) {
-            if (c.file !== file.path) continue;
-            if (!map[c.changeKey]) map[c.changeKey] = [];
-            map[c.changeKey].push(c);
-        }
-        return map;
-    }, [comments, file.path]);
-
     const widgets = useMemo(() => {
         const w: Record<string, React.ReactNode> = {};
         for (const hunk of hunks) {
             for (const change of (hunk as HunkData).changes) {
+                const newLine = computeNewLineNumber(change as unknown as ChangeData);
+                const oldLine = computeOldLineNumber(change as unknown as ChangeData);
+                // A line number of -1 is a side the change has no line on;
+                // no comment is keyed to it.
+                const lineComments = [
+                    ...(commentsByKey.get(commentKey(file.path, "new", newLine)) ?? []),
+                    ...(commentsByKey.get(commentKey(file.path, "old", oldLine)) ?? []),
+                ];
+                const composingHere =
+                    composer &&
+                    composer.path === file.path &&
+                    composer.line === (composer.side === "new" ? newLine : oldLine)
+                        ? composer
+                        : null;
+
+                if (!lineComments.length && !composingHere) continue;
+
                 const key = getChangeKey(change as unknown as ChangeData);
-                const lineComments = commentsByKey[key];
-                const isComposing =
-                    composerState &&
-                    composerState.file === file.path &&
-                    composerState.changeKey === key;
-
-                if (!lineComments && !isComposing) continue;
-
                 w[key] = (
                     <div className="max-w-[100ch] border-t border-slate-200 bg-white dark:border-slate-600 dark:bg-slate-900">
-                        {lineComments?.map((c) => (
+                        {lineComments.map((c) => (
                             <div
-                                key={c.localId}
+                                key={c.id}
                                 className="border-b border-slate-100 px-4 py-2 last:border-b-0 dark:border-slate-700"
                             >
                                 <div className="flex items-start justify-between gap-2">
                                     <div className="flex-1 text-xs text-slate-700 dark:text-slate-300">
                                         <span className="mb-0.5 block font-medium text-slate-500 dark:text-slate-400">
-                                            {c.side === "new"
-                                                ? "Added line"
-                                                : "Removed line"}{" "}
-                                            {c.line}
+                                            {commentLabel(c)}
                                         </span>
                                         <span className="whitespace-pre-wrap">
                                             {c.body}
@@ -105,16 +96,21 @@ export default function FileDiff({
                                     </div>
                                     <div className="flex shrink-0 gap-1">
                                         <button
-                                            onClick={() => onStartEdit(c)}
+                                            onClick={() =>
+                                                onStartComposer({
+                                                    path: file.path,
+                                                    side: c.side ?? "new",
+                                                    line: c.start_line ?? 0,
+                                                    editId: c.id,
+                                                })
+                                            }
                                             className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300"
                                             title="Edit"
                                         >
                                             &#9998;
                                         </button>
                                         <button
-                                            onClick={() =>
-                                                onDeleteComment(c.localId)
-                                            }
+                                            onClick={() => void onDeleteComment(c.id)}
                                             className="text-xs text-slate-500 hover:text-red-500 dark:text-slate-400 dark:hover:text-red-400"
                                             title="Delete"
                                         >
@@ -124,33 +120,12 @@ export default function FileDiff({
                                 </div>
                             </div>
                         ))}
-                        {isComposing && (
+                        {composingHere && (
                             <CommentComposer
                                 initialBody={
-                                    composerState.editCommentId
-                                        ? (lineComments?.find(
-                                              (lc) =>
-                                                  lc.localId ===
-                                                  composerState.editCommentId,
-                                          )?.body ?? "")
-                                        : ""
+                                    lineComments.find((lc) => lc.id === composer?.editId)?.body ?? ""
                                 }
-                                onSave={(body) => {
-                                    if (composerState.editCommentId) {
-                                        onEditComment(
-                                            composerState.editCommentId,
-                                            body,
-                                        );
-                                    } else {
-                                        onSaveComment(
-                                            file.path,
-                                            key,
-                                            composerState.line,
-                                            composerState.side,
-                                            body,
-                                        );
-                                    }
-                                }}
+                                onSave={(body) => void onSaveComment(composingHere, body)}
                                 onCancel={onCancelComposer}
                             />
                         )}
@@ -162,14 +137,12 @@ export default function FileDiff({
     }, [
         hunks,
         commentsByKey,
-        composerState,
+        composer,
         file.path,
         onStartComposer,
         onSaveComment,
-        onEditComment,
         onDeleteComment,
         onCancelComposer,
-        onStartEdit,
     ]);
 
     const renderGutter: RenderGutter = useCallback(
@@ -193,14 +166,9 @@ export default function FileDiff({
 
             const defaultContent = renderDefault();
             const startComment = () =>
-                onStartComposer(
-                    file.path,
-                    getChangeKey(change),
-                    commentLine,
-                    commentSide,
-                );
+                onStartComposer({ path: file.path, side: commentSide, line: commentLine });
 
-            const showButton = inHoverState && hasLine && side === "new";
+            const showButton = inHoverState && hasLine && hasCurrentLine;
 
             return wrapInAnchor(
                 <span
@@ -273,12 +241,7 @@ export default function FileDiff({
             const lineText = keyCell.textContent?.trim();
             const line = lineText ? parseInt(lineText, 10) : 0;
 
-            onStartComposerRef.current(
-                file.path,
-                keyCell.dataset.changeKey,
-                line,
-                side,
-            );
+            onStartComposerRef.current({ path: file.path, side, line });
         };
 
         container.addEventListener("click", handler);

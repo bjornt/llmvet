@@ -600,3 +600,9 @@ func signatureStatus(code string) string {
 	}
 	return SigUnverifiable
 }
+
+// Dir is the repository's top level.
+func (s *GitSource) Dir() string { return s.g.Dir }
+
+// HashLen is the length of the repository's object ids.
+func (s *GitSource) HashLen() int { return s.g.HashLen }

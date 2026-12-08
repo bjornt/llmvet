@@ -1,13 +1,14 @@
 /**
  * llmvet Extension for oh-my-pi
  *
- * Registers /llmvet command and llmvet tool. Runs the llmvet binary,
- * shows the review URL from stderr, waits for the human reviewer, and
- * sends the output as a prompt to the agent.
+ * Registers /llmvet command and llmvet tool. Runs `llmvet --json` against
+ * the running llmvet service, shows the review URL from stderr, waits for
+ * the human reviewer, reads the decision from stdout, and sends its text
+ * as a prompt to the agent.
  *
  * - Reviewer submits comments → comments are sent as a user message
- * - Reviewer approves → approval message sent
- * - Reviewer aborts → abort message sent
+ * - Reviewer approves, with or without notes → approval sent
+ * - Reviewer discards → discard message sent
  *
  * The process/spawn and outcome-mapping logic is shared with the pi
  * extension via ../llmvet-core.ts. This wrapper only supplies the

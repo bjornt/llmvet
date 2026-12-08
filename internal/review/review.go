@@ -83,28 +83,28 @@ func ParseScope(args []string) (Scope, error) {
 
 // Stack is the scope resolved at one moment: the layers newest first.
 type Stack struct {
-	Fingerprint string
-	Head        string       // HEAD's commit id, "" before the first commit
-	Branch      string       // short branch name, "" when detached
-	Uncommitted *Uncommitted // nil when the scope excludes the working tree
-	Commits     []Commit     // newest first; the first-parent chain from tip down to base, base excluded
-	Base        *Commit      // nil when there is no range
-	MoreHistory bool         // first-parent history continues below Base, or below HEAD with no range
-	Warnings    []string
+	Fingerprint string       `json:"fingerprint"`
+	Head        string       `json:"head"`         // HEAD's commit id, "" before the first commit
+	Branch      string       `json:"branch"`       // short branch name, "" when detached
+	Uncommitted *Uncommitted `json:"uncommitted"`  // nil when the scope excludes the working tree
+	Commits     []Commit     `json:"commits"`      // newest first; the first-parent chain from tip down to base, base excluded
+	Base        *Commit      `json:"base"`         // nil when there is no range
+	MoreHistory bool         `json:"more_history"` // first-parent history continues below Base, or below HEAD with no range
+	Warnings    []string     `json:"warnings"`
 }
 
 // Uncommitted holds the stats of the two uncommitted layers.
 type Uncommitted struct {
-	Staged   LayerStats // HEAD to index
-	Unstaged LayerStats // index to working tree, untracked files included
+	Staged   LayerStats `json:"staged"`   // HEAD to index
+	Unstaged LayerStats `json:"unstaged"` // index to working tree, untracked files included
 }
 
 // LayerStats counts the changes of one layer.
 type LayerStats struct {
-	Files     int
-	Added     int
-	Deleted   int
-	Untracked int // unstaged only; counts paths, a directory holding a repository included
+	Files     int `json:"files"`
+	Added     int `json:"added"`
+	Deleted   int `json:"deleted"`
+	Untracked int `json:"untracked,omitempty"` // unstaged only; counts paths, a directory holding a repository included
 }
 
 // Commit describes one commit of the stack.
@@ -231,7 +231,12 @@ type ViewDiff struct {
 	ETag        string  `json:"etag"`
 	// TooLarge means the diff exceeded the output cap: Files is empty and
 	// the view can't be shown.
-	TooLarge bool        `json:"too_large,omitempty"`
+	TooLarge bool `json:"too_large,omitempty"`
+	// Truncated means the daemon cut the file list at its cap; a client
+	// never sets it.
+	Truncated bool `json:"truncated,omitempty"`
+	// Commits is how many commits a commits view spans; 0 for other views.
+	Commits  int         `json:"commits,omitempty"`
 	Warnings []string    `json:"warnings,omitempty"`
 	Files    []diff.File `json:"files"`
 }

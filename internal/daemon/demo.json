@@ -1,0 +1,3545 @@
+{
+ "repo": {
+  "name": "payments-api",
+  "toplevel": "/work/payments-api",
+  "branch": "agent/oauth-refresh"
+ },
+ "commits": [
+  {
+   "sha": "e4f5a6b0123456789abcdef0123456789abcdef0",
+   "short": "e4f5a6b",
+   "subject": "Add token refresh tests",
+   "signature": {
+    "status": "good"
+   }
+  },
+  {
+   "sha": "c3d4e5f0123456789abcdef0123456789abcdef0",
+   "short": "c3d4e5f",
+   "subject": "Validate token expiry before refresh",
+   "signature": {
+    "status": "good"
+   }
+  },
+  {
+   "sha": "b2c3d4e0123456789abcdef0123456789abcdef0",
+   "short": "b2c3d4e",
+   "subject": "fix",
+   "signature": {
+    "status": "none"
+   }
+  },
+  {
+   "sha": "a1b2c3d0123456789abcdef0123456789abcdef0",
+   "short": "a1b2c3d",
+   "subject": "Add OAuth callback handler",
+   "signature": {
+    "status": "good"
+   }
+  }
+ ],
+ "views": {
+  "range": [
+   {
+    "path": "cmd/server/routes.go",
+    "status": "modified",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 18,
+      "n": 18,
+      "fn": "func NewRouter(cfg Config) http.Handler {",
+      "lines": [
+       {
+        "type": "context",
+        "old": 18,
+        "new": 18,
+        "content": "\tmux := http.NewServeMux()"
+       },
+       {
+        "type": "context",
+        "old": 19,
+        "new": 19,
+        "content": "\tmux.HandleFunc(\"GET /healthz\", healthz)"
+       },
+       {
+        "type": "delete",
+        "old": 20,
+        "new": null,
+        "content": "\tmux.Handle(\"GET /auth/callback\", http.NotFoundHandler())"
+       },
+       {
+        "type": "delete",
+        "old": 21,
+        "new": null,
+        "content": "\tmux.Handle(\"GET /auth/login\", auth.LoginHandler(cfg.OAuth))"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 20,
+        "content": "\tmux.Handle(\"GET /auth/login\", auth.LoginHandler(cfg.OAuth))"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 21,
+        "content": "\tmux.Handle(\"GET /auth/callback\", &auth.CallbackHandler{"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 22,
+        "content": "\t\tStore:  cfg.TokenStore,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 23,
+        "content": "\t\tConfig: cfg.OAuth,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 24,
+        "content": "\t\tLogger: cfg.Logger.With(\"component\", \"auth\"),"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 25,
+        "content": "\t\tNow:    time.Now,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 26,
+        "content": "\t})"
+       },
+       {
+        "type": "context",
+        "old": 22,
+        "new": 27,
+        "content": ""
+       },
+       {
+        "type": "context",
+        "old": 23,
+        "new": 28,
+        "content": "\treturn withRequestID(mux)"
+       },
+       {
+        "type": "context",
+        "old": 24,
+        "new": 29,
+        "content": "}"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "internal/auth/callback.go",
+    "status": "modified",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 3,
+      "n": 3,
+      "fn": "",
+      "lines": [
+       {
+        "type": "context",
+        "old": 3,
+        "new": 3,
+        "content": "import ("
+       },
+       {
+        "type": "context",
+        "old": 4,
+        "new": 4,
+        "content": "\t\"context\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 5,
+        "content": "\t\"encoding/json\""
+       },
+       {
+        "type": "context",
+        "old": 5,
+        "new": 6,
+        "content": "\t\"errors\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 7,
+        "content": "\t\"log/slog\""
+       },
+       {
+        "type": "context",
+        "old": 6,
+        "new": 8,
+        "content": "\t\"net/http\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 9,
+        "content": "\t\"time\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 10,
+        "content": "\t\"golang.org/x/oauth2\""
+       },
+       {
+        "type": "context",
+        "old": 7,
+        "new": 11,
+        "content": ")"
+       },
+       {
+        "type": "context",
+        "old": 8,
+        "new": 12,
+        "content": ""
+       }
+      ]
+     },
+     {
+      "o": 10,
+      "n": 15,
+      "fn": "",
+      "lines": [
+       {
+        "type": "delete",
+        "old": 10,
+        "new": null,
+        "content": "// TODO: wire up once the provider config lands."
+       },
+       {
+        "type": "context",
+        "old": 11,
+        "new": 15,
+        "content": "// CallbackHandler handles the OAuth redirect from the identity provider."
+       },
+       {
+        "type": "context",
+        "old": 12,
+        "new": 16,
+        "content": "type CallbackHandler struct {"
+       },
+       {
+        "type": "delete",
+        "old": 13,
+        "new": null,
+        "content": "\tStore TokenStore"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 17,
+        "content": "\tStore  TokenStore"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 18,
+        "content": "\tConfig *oauth2.Config"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 19,
+        "content": "\tLogger *slog.Logger"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 20,
+        "content": "\tNow    func() time.Time"
+       },
+       {
+        "type": "context",
+        "old": 14,
+        "new": 21,
+        "content": "}"
+       },
+       {
+        "type": "context",
+        "old": 15,
+        "new": 22,
+        "content": ""
+       },
+       {
+        "type": "context",
+        "old": 16,
+        "new": 23,
+        "content": "func (h *CallbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {"
+       },
+       {
+        "type": "delete",
+        "old": 17,
+        "new": null,
+        "content": "\thttp.Error(w, \"not implemented\", http.StatusNotImplemented)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 24,
+        "content": "\tctx := r.Context()"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 25,
+        "content": "\tif r.URL.Query().Get(\"error\") != \"\" {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 26,
+        "content": "\t\thttp.Error(w, \"authorization failed\", http.StatusBadRequest)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 27,
+        "content": "\t\treturn"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 28,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 29,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 30,
+        "content": "\tif !h.Store.ConsumeState(ctx, r.URL.Query().Get(\"state\")) {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 31,
+        "content": "\t\thttp.Error(w, \"invalid state\", http.StatusBadRequest)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 32,
+        "content": "\t\treturn"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 33,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 34,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 35,
+        "content": "\ttok, err := h.Config.Exchange(ctx, r.URL.Query().Get(\"code\"))"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 36,
+        "content": "\tif err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 37,
+        "content": "\t\th.Logger.ErrorContext(ctx, \"token exchange failed\", \"err\", err)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 38,
+        "content": "\t\thttp.Error(w, \"token exchange failed\", http.StatusBadGateway)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 39,
+        "content": "\t\treturn"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 40,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 41,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 42,
+        "content": "\tif tok.Expiry.IsZero() || tok.Expiry.Before(h.Now()) {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 43,
+        "content": "\t\thttp.Error(w, \"token already expired\", http.StatusBadGateway)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 44,
+        "content": "\t\treturn"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 45,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 46,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 47,
+        "content": "\tif err := h.Store.Save(ctx, fromOAuth(tok)); err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 48,
+        "content": "\t\th.Logger.ErrorContext(ctx, \"saving token\", \"err\", err)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 49,
+        "content": "\t\thttp.Error(w, \"could not save session\", http.StatusInternalServerError)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 50,
+        "content": "\t\treturn"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 51,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 52,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 53,
+        "content": "\twriteJSON(w, http.StatusOK, sessionResponse{"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 54,
+        "content": "\t\tExpiresAt: tok.Expiry.UTC(),"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 55,
+        "content": "\t\tScopes:    grantedScopes(tok),"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 56,
+        "content": "\t})"
+       },
+       {
+        "type": "context",
+        "old": 18,
+        "new": 57,
+        "content": "}"
+       },
+       {
+        "type": "context",
+        "old": 19,
+        "new": 58,
+        "content": ""
+       },
+       {
+        "type": "delete",
+        "old": 20,
+        "new": null,
+        "content": "var errNotImplemented = errors.New(\"auth: callback not implemented\")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 59,
+        "content": "type sessionResponse struct {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 60,
+        "content": "\tExpiresAt time.Time `json:\"expires_at\"`"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 61,
+        "content": "\tScopes    []string  `json:\"scopes\"`"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 62,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 63,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 64,
+        "content": "// grantedScopes returns the scopes the provider actually granted."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 65,
+        "content": "func grantedScopes(tok *oauth2.Token) []string {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 66,
+        "content": "\traw, ok := tok.Extra(\"scope\").(string)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 67,
+        "content": "\tif !ok || raw == \"\" {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 68,
+        "content": "\t\treturn nil"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 69,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 70,
+        "content": "\treturn splitScopes(raw)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 71,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 72,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 73,
+        "content": "// splitScopes splits on spaces; some providers use commas instead."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 74,
+        "content": "func splitScopes(raw string) []string {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 75,
+        "content": "\tvar out []string"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 76,
+        "content": "\tstart := 0"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 77,
+        "content": "\tfor i := 0; i <= len(raw); i++ {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 78,
+        "content": "\t\tif i == len(raw) || raw[i] == ' ' || raw[i] == ',' {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 79,
+        "content": "\t\t\tif i > start {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 80,
+        "content": "\t\t\t\tout = append(out, raw[start:i])"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 81,
+        "content": "\t\t\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 82,
+        "content": "\t\t\tstart = i + 1"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 83,
+        "content": "\t\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 84,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 85,
+        "content": "\treturn out"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 86,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 87,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 88,
+        "content": "func writeJSON(w http.ResponseWriter, status int, v any) {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 89,
+        "content": "\tw.Header().Set(\"Content-Type\", \"application/json\")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 90,
+        "content": "\tw.WriteHeader(status)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 91,
+        "content": "\tif err := json.NewEncoder(w).Encode(v); err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 92,
+        "content": "\t\tslog.Default().Error(\"writing response\", \"err\", err)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 93,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 94,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 95,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 96,
+        "content": "var errMissingCode = errors.New(\"auth: callback without code\")"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "internal/auth/errors.go",
+    "status": "modified",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 1,
+      "n": 1,
+      "fn": "",
+      "lines": [
+       {
+        "type": "context",
+        "old": 1,
+        "new": 1,
+        "content": "package auth"
+       },
+       {
+        "type": "context",
+        "old": 2,
+        "new": 2,
+        "content": ""
+       },
+       {
+        "type": "delete",
+        "old": 3,
+        "new": null,
+        "content": "import \"errors\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 3,
+        "content": "import ("
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 4,
+        "content": "\t\"errors\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 5,
+        "content": "\t\"time\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 6,
+        "content": ")"
+       },
+       {
+        "type": "context",
+        "old": 4,
+        "new": 7,
+        "content": ""
+       },
+       {
+        "type": "context",
+        "old": 5,
+        "new": 8,
+        "content": "var ("
+       },
+       {
+        "type": "delete",
+        "old": 6,
+        "new": null,
+        "content": "\t// TODO: typed errors for expiry"
+       },
+       {
+        "type": "context",
+        "old": 7,
+        "new": 9,
+        "content": "\tErrInvalidState = errors.New(\"auth: invalid state\")"
+       },
+       {
+        "type": "context",
+        "old": 8,
+        "new": 10,
+        "content": "\tErrNoToken      = errors.New(\"auth: no token\")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 11,
+        "content": "\tErrTokenExpired = errors.New(\"auth: token expired\")"
+       },
+       {
+        "type": "context",
+        "old": 9,
+        "new": 12,
+        "content": ")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 13,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 14,
+        "content": "// ExpiredError reports a token that expired before it could be refreshed."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 15,
+        "content": "// It unwraps to ErrTokenExpired."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 16,
+        "content": "type ExpiredError struct{ Expiry, Now time.Time }"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 17,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 18,
+        "content": "func (e *ExpiredError) Error() string { return \"auth: token expired at \" + e.Expiry.String() }"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 19,
+        "content": "func (e *ExpiredError) Unwrap() error { return ErrTokenExpired }"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "internal/auth/refresh_test.go",
+    "status": "added",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 0,
+      "n": 1,
+      "fn": "",
+      "lines": [
+       {
+        "type": "insert",
+        "old": null,
+        "new": 1,
+        "content": "package auth"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 2,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 3,
+        "content": "import ("
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 4,
+        "content": "\t\"context\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 5,
+        "content": "\t\"errors\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 6,
+        "content": "\t\"net/http\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 7,
+        "content": "\t\"net/http/httptest\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 8,
+        "content": "\t\"testing\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 9,
+        "content": "\t\"time\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 10,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 11,
+        "content": "\t\"golang.org/x/oauth2\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 12,
+        "content": ")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 13,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 14,
+        "content": "var testNow = time.Date(2026, 3, 14, 9, 0, 0, 0, time.UTC)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 15,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 16,
+        "content": "func newTestService(t *testing.T, srv *httptest.Server) *Service {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 17,
+        "content": "\tt.Helper()"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 18,
+        "content": "\treturn &Service{"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 19,
+        "content": "\t\tconfig: &oauth2.Config{"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 20,
+        "content": "\t\t\tClientID: \"test-client\","
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 21,
+        "content": "\t\t\tEndpoint: oauth2.Endpoint{TokenURL: srv.URL + \"/token\"},"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 22,
+        "content": "\t\t},"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 23,
+        "content": "\t\tnow: func() time.Time { return testNow },"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 24,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 25,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 26,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 27,
+        "content": "func tokenServer(t *testing.T, status int, body string) *httptest.Server {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 28,
+        "content": "\tt.Helper()"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 29,
+        "content": "\tsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 30,
+        "content": "\t\tif r.URL.Path != \"/token\" {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 31,
+        "content": "\t\t\tt.Errorf(\"unexpected path %q\", r.URL.Path)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 32,
+        "content": "\t\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 33,
+        "content": "\t\tw.Header().Set(\"Content-Type\", \"application/json\")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 34,
+        "content": "\t\tw.WriteHeader(status)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 35,
+        "content": "\t\tw.Write([]byte(body))"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 36,
+        "content": "\t}))"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 37,
+        "content": "\tt.Cleanup(srv.Close)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 38,
+        "content": "\treturn srv"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 39,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 40,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 41,
+        "content": "func TestRefresh(t *testing.T) {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 42,
+        "content": "\tok := `{\"access_token\":\"new\",\"refresh_token\":\"r2\",\"expires_in\":3600}`"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 43,
+        "content": "\ttests := []struct {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 44,
+        "content": "\t\tname    string"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 45,
+        "content": "\t\ttoken   *Token"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 46,
+        "content": "\t\tstatus  int"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 47,
+        "content": "\t\tbody    string"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 48,
+        "content": "\t\twantErr error"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 49,
+        "content": "\t}{"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 50,
+        "content": "\t\t{"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 51,
+        "content": "\t\t\tname:   \"refreshes a valid token\","
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 52,
+        "content": "\t\t\ttoken:  &Token{RefreshToken: \"r1\", Expiry: testNow.Add(-time.Hour)},"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 53,
+        "content": "\t\t\tstatus: http.StatusOK,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 54,
+        "content": "\t\t\tbody:   ok,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 55,
+        "content": "\t\t},"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 56,
+        "content": "\t\t{"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 57,
+        "content": "\t\t\tname:    \"rejects a nil token\","
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 58,
+        "content": "\t\t\ttoken:   nil,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 59,
+        "content": "\t\t\twantErr: ErrNoToken,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 60,
+        "content": "\t\t},"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 61,
+        "content": "\t\t{"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 62,
+        "content": "\t\t\tname:    \"rejects a missing refresh token\","
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 63,
+        "content": "\t\t\ttoken:   &Token{Expiry: testNow},"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 64,
+        "content": "\t\t\twantErr: ErrNoToken,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 65,
+        "content": "\t\t},"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 66,
+        "content": "\t\t{"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 67,
+        "content": "\t\t\tname:    \"rejects a token past the refresh window\","
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 68,
+        "content": "\t\t\ttoken:   &Token{RefreshToken: \"r1\", Expiry: testNow.Add(-31 * 24 * time.Hour)},"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 69,
+        "content": "\t\t\twantErr: ErrTokenExpired,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 70,
+        "content": "\t\t},"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 71,
+        "content": "\t\t{"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 72,
+        "content": "\t\t\tname:    \"rejects a refresh token with a bidi override\","
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 73,
+        "content": "\t\t\ttoken:   &Token{RefreshToken: \"r1‮tset\", Expiry: testNow},"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 74,
+        "content": "\t\t\tstatus:  http.StatusBadRequest,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 75,
+        "content": "\t\t\tbody:    `{\"error\":\"invalid_grant\"}`,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 76,
+        "content": "\t\t\twantErr: errAny,"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 77,
+        "content": "\t\t},"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 78,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 79,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 80,
+        "content": "\tfor _, tt := range tests {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 81,
+        "content": "\t\tt.Run(tt.name, func(t *testing.T) {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 82,
+        "content": "\t\t\tsvc := newTestService(t, tokenServer(t, tt.status, tt.body))"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 83,
+        "content": "\t\t\tgot, err := svc.Refresh(context.Background(), tt.token)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 84,
+        "content": "\t\t\tswitch {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 85,
+        "content": "\t\t\tcase tt.wantErr == errAny:"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 86,
+        "content": "\t\t\t\tif err == nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 87,
+        "content": "\t\t\t\t\tt.Fatal(\"Refresh() succeeded, want an error\")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 88,
+        "content": "\t\t\t\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 89,
+        "content": "\t\t\tcase tt.wantErr != nil:"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 90,
+        "content": "\t\t\t\tif !errors.Is(err, tt.wantErr) {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 91,
+        "content": "\t\t\t\t\tt.Fatalf(\"Refresh() error = %v, want %v\", err, tt.wantErr)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 92,
+        "content": "\t\t\t\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 93,
+        "content": "\t\t\tdefault:"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 94,
+        "content": "\t\t\t\tif err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 95,
+        "content": "\t\t\t\t\tt.Fatalf(\"Refresh() error = %v\", err)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 96,
+        "content": "\t\t\t\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 97,
+        "content": "\t\t\t\tif got.AccessToken != \"new\" {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 98,
+        "content": "\t\t\t\t\tt.Errorf(\"AccessToken = %q, want %q\", got.AccessToken, \"new\")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 99,
+        "content": "\t\t\t\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 100,
+        "content": "\t\t\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 101,
+        "content": "\t\t})"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 102,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 103,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 104,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 105,
+        "content": "func TestRefreshUsesFreshExpiry(t *testing.T) {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 106,
+        "content": "\tsrv := tokenServer(t, http.StatusOK, `{\"access_token\":\"a\",\"expires_in\":2}`)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 107,
+        "content": "\tsvc := newTestService(t, srv)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 108,
+        "content": "\tsvc.now = time.Now"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 109,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 110,
+        "content": "\tgot, err := svc.Refresh(context.Background(), &Token{RefreshToken: \"r1\", Expiry: time.Now()})"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 111,
+        "content": "\tif err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 112,
+        "content": "\t\tt.Fatal(err)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 113,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 114,
+        "content": "\ttime.Sleep(2 * time.Second)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 115,
+        "content": "\tif err := validateToken(got, time.Now()); err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 116,
+        "content": "\t\tt.Errorf(\"validateToken() = %v, want nil inside refresh window\", err)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 117,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 118,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 119,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 120,
+        "content": "var errAny = errors.New(\"any error\")"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "internal/auth/token.go",
+    "status": "modified",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 3,
+      "n": 3,
+      "fn": "",
+      "lines": [
+       {
+        "type": "context",
+        "old": 3,
+        "new": 3,
+        "content": "import ("
+       },
+       {
+        "type": "context",
+        "old": 4,
+        "new": 4,
+        "content": "\t\"context\""
+       },
+       {
+        "type": "delete",
+        "old": 5,
+        "new": null,
+        "content": "\t\"errors\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 5,
+        "content": "\t\"fmt\""
+       },
+       {
+        "type": "context",
+        "old": 6,
+        "new": 6,
+        "content": "\t\"time\""
+       },
+       {
+        "type": "context",
+        "old": 7,
+        "new": 7,
+        "content": ""
+       },
+       {
+        "type": "context",
+        "old": 8,
+        "new": 8,
+        "content": "\t\"golang.org/x/oauth2\""
+       },
+       {
+        "type": "context",
+        "old": 9,
+        "new": 9,
+        "content": ")"
+       },
+       {
+        "type": "context",
+        "old": 10,
+        "new": 10,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 11,
+        "content": "// maxRefreshAge bounds how stale a token may be and still be refreshed."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 12,
+        "content": "const maxRefreshAge = 30 * 24 * time.Hour"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 13,
+        "content": ""
+       }
+      ]
+     },
+     {
+      "o": 38,
+      "n": 41,
+      "fn": "func (s *Service) Refresh(ctx context.Context, t *Token) (*Token, error) {",
+      "lines": [
+       {
+        "type": "context",
+        "old": 38,
+        "new": 41,
+        "content": "\tif t == nil {"
+       },
+       {
+        "type": "context",
+        "old": 39,
+        "new": 42,
+        "content": "\t\treturn nil, ErrNoToken"
+       },
+       {
+        "type": "context",
+        "old": 40,
+        "new": 43,
+        "content": "\t}"
+       },
+       {
+        "type": "delete",
+        "old": 41,
+        "new": null,
+        "content": "\tif t.RefreshToken == \"\" {"
+       },
+       {
+        "type": "delete",
+        "old": 42,
+        "new": null,
+        "content": "\t\treturn nil, errors.New(\"no refresh token\")"
+       },
+       {
+        "type": "delete",
+        "old": 43,
+        "new": null,
+        "content": "\t}"
+       },
+       {
+        "type": "delete",
+        "old": 44,
+        "new": null,
+        "content": ""
+       },
+       {
+        "type": "delete",
+        "old": 45,
+        "new": null,
+        "content": "\tsrc := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: t.RefreshToken})"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 44,
+        "content": "\tif err := validateToken(t, s.now()); err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 45,
+        "content": "\t\treturn nil, err"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 46,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 47,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 48,
+        "content": "\tsrc := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: t.RefreshToken, Expiry: t.Expiry})"
+       },
+       {
+        "type": "context",
+        "old": 46,
+        "new": 49,
+        "content": "\tnext, err := src.Token()"
+       },
+       {
+        "type": "context",
+        "old": 47,
+        "new": 50,
+        "content": "\tif err != nil {"
+       },
+       {
+        "type": "delete",
+        "old": 48,
+        "new": null,
+        "content": "\t\treturn nil, err"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 51,
+        "content": "\t\treturn nil, fmt.Errorf(\"auth: refresh: %w\", err)"
+       },
+       {
+        "type": "context",
+        "old": 49,
+        "new": 52,
+        "content": "\t}"
+       },
+       {
+        "type": "context",
+        "old": 50,
+        "new": 53,
+        "content": "\treturn fromOAuth(next), nil"
+       },
+       {
+        "type": "context",
+        "old": 51,
+        "new": 54,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 55,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 56,
+        "content": "// validateToken rejects tokens that cannot be refreshed."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 57,
+        "content": "func validateToken(t *Token, now time.Time) error {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 58,
+        "content": "\tif t.RefreshToken == \"\" {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 59,
+        "content": "\t\treturn ErrNoToken"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 60,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 61,
+        "content": "\t// A zero expiry means the provider sent none; allow the refresh."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 62,
+        "content": "\tif !t.Expiry.IsZero() && now.Sub(t.Expiry) > maxRefreshAge {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 63,
+        "content": "\t\treturn fmt.Errorf(\"token expired at %s\", t.Expiry)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 64,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 65,
+        "content": "\treturn nil"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 66,
+        "content": "}"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "go.mod",
+    "status": "modified",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 1,
+      "n": 1,
+      "fn": "",
+      "lines": [
+       {
+        "type": "context",
+        "old": 1,
+        "new": 1,
+        "content": "module github.com/example/payments-api"
+       },
+       {
+        "type": "context",
+        "old": 2,
+        "new": 2,
+        "content": ""
+       },
+       {
+        "type": "delete",
+        "old": 3,
+        "new": null,
+        "content": "go 1.22"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 3,
+        "content": "go 1.23"
+       },
+       {
+        "type": "context",
+        "old": 4,
+        "new": 4,
+        "content": ""
+       },
+       {
+        "type": "context",
+        "old": 5,
+        "new": 5,
+        "content": "require ("
+       },
+       {
+        "type": "context",
+        "old": 6,
+        "new": 6,
+        "content": "\tgithub.com/google/uuid v1.6.0"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 7,
+        "content": "\tgolang.org/x/oauth2 v0.24.0"
+       },
+       {
+        "type": "context",
+        "old": 7,
+        "new": 8,
+        "content": ")"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "go.sum",
+    "status": "modified",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 1,
+      "n": 1,
+      "fn": "",
+      "lines": [
+       {
+        "type": "insert",
+        "old": null,
+        "new": 1,
+        "content": "cloud.google.com/go/compute/metadata v0.3.0/go.mod h1:zFmK7XCadkQkj6TtorcaGlCW1hT1fIilQDwofLpJ20k="
+       },
+       {
+        "type": "context",
+        "old": 1,
+        "new": 2,
+        "content": "github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0="
+       },
+       {
+        "type": "context",
+        "old": 2,
+        "new": 3,
+        "content": "github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo="
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 4,
+        "content": "golang.org/x/oauth2 v0.24.0 h1:KTBBxWqUa0ykRPLtV69rRto9TLXcqYkeswu48x/gvNE="
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 5,
+        "content": "golang.org/x/oauth2 v0.24.0/go.mod h1:XYTD2NtWslqkgxebSiOHnXEap4TF09sJSc7H1sXbhtI="
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "c3d4e5f": [
+   {
+    "path": "internal/auth/errors.go",
+    "status": "modified",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 1,
+      "n": 1,
+      "fn": "",
+      "lines": [
+       {
+        "type": "context",
+        "old": 1,
+        "new": 1,
+        "content": "package auth"
+       },
+       {
+        "type": "context",
+        "old": 2,
+        "new": 2,
+        "content": ""
+       },
+       {
+        "type": "delete",
+        "old": 3,
+        "new": null,
+        "content": "import \"errors\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 3,
+        "content": "import ("
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 4,
+        "content": "\t\"errors\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 5,
+        "content": "\t\"time\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 6,
+        "content": ")"
+       },
+       {
+        "type": "context",
+        "old": 4,
+        "new": 7,
+        "content": ""
+       },
+       {
+        "type": "context",
+        "old": 5,
+        "new": 8,
+        "content": "var ("
+       },
+       {
+        "type": "delete",
+        "old": 6,
+        "new": null,
+        "content": "\t// TODO: typed errors for expiry"
+       },
+       {
+        "type": "context",
+        "old": 7,
+        "new": 9,
+        "content": "\tErrInvalidState = errors.New(\"auth: invalid state\")"
+       },
+       {
+        "type": "context",
+        "old": 8,
+        "new": 10,
+        "content": "\tErrNoToken      = errors.New(\"auth: no token\")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 11,
+        "content": "\tErrTokenExpired = errors.New(\"auth: token expired\")"
+       },
+       {
+        "type": "context",
+        "old": 9,
+        "new": 12,
+        "content": ")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 13,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 14,
+        "content": "// ExpiredError reports a token that expired before it could be refreshed."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 15,
+        "content": "// It unwraps to ErrTokenExpired."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 16,
+        "content": "type ExpiredError struct{ Expiry, Now time.Time }"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 17,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 18,
+        "content": "func (e *ExpiredError) Error() string { return \"auth: token expired at \" + e.Expiry.String() }"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 19,
+        "content": "func (e *ExpiredError) Unwrap() error { return ErrTokenExpired }"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "internal/auth/token.go",
+    "status": "modified",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 3,
+      "n": 3,
+      "fn": "",
+      "lines": [
+       {
+        "type": "context",
+        "old": 3,
+        "new": 3,
+        "content": "import ("
+       },
+       {
+        "type": "context",
+        "old": 4,
+        "new": 4,
+        "content": "\t\"context\""
+       },
+       {
+        "type": "delete",
+        "old": 5,
+        "new": null,
+        "content": "\t\"errors\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 5,
+        "content": "\t\"fmt\""
+       },
+       {
+        "type": "context",
+        "old": 6,
+        "new": 6,
+        "content": "\t\"time\""
+       },
+       {
+        "type": "context",
+        "old": 7,
+        "new": 7,
+        "content": ""
+       },
+       {
+        "type": "context",
+        "old": 8,
+        "new": 8,
+        "content": "\t\"golang.org/x/oauth2\""
+       },
+       {
+        "type": "context",
+        "old": 9,
+        "new": 9,
+        "content": ")"
+       },
+       {
+        "type": "context",
+        "old": 10,
+        "new": 10,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 11,
+        "content": "// maxRefreshAge bounds how stale a token may be and still be refreshed."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 12,
+        "content": "const maxRefreshAge = 30 * 24 * time.Hour"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 13,
+        "content": ""
+       }
+      ]
+     },
+     {
+      "o": 38,
+      "n": 41,
+      "fn": "func (s *Service) Refresh(ctx context.Context, t *Token) (*Token, error) {",
+      "lines": [
+       {
+        "type": "context",
+        "old": 38,
+        "new": 41,
+        "content": "\tif t == nil {"
+       },
+       {
+        "type": "context",
+        "old": 39,
+        "new": 42,
+        "content": "\t\treturn nil, ErrNoToken"
+       },
+       {
+        "type": "context",
+        "old": 40,
+        "new": 43,
+        "content": "\t}"
+       },
+       {
+        "type": "delete",
+        "old": 41,
+        "new": null,
+        "content": "\tif t.RefreshToken == \"\" {"
+       },
+       {
+        "type": "delete",
+        "old": 42,
+        "new": null,
+        "content": "\t\treturn nil, errors.New(\"no refresh token\")"
+       },
+       {
+        "type": "delete",
+        "old": 43,
+        "new": null,
+        "content": "\t}"
+       },
+       {
+        "type": "delete",
+        "old": 44,
+        "new": null,
+        "content": ""
+       },
+       {
+        "type": "delete",
+        "old": 45,
+        "new": null,
+        "content": "\tsrc := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: t.RefreshToken})"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 44,
+        "content": "\tif err := validateToken(t, s.now()); err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 45,
+        "content": "\t\treturn nil, err"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 46,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 47,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 48,
+        "content": "\tsrc := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: t.RefreshToken, Expiry: t.Expiry})"
+       },
+       {
+        "type": "context",
+        "old": 46,
+        "new": 49,
+        "content": "\tnext, err := src.Token()"
+       },
+       {
+        "type": "context",
+        "old": 47,
+        "new": 50,
+        "content": "\tif err != nil {"
+       },
+       {
+        "type": "delete",
+        "old": 48,
+        "new": null,
+        "content": "\t\treturn nil, err"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 51,
+        "content": "\t\treturn nil, fmt.Errorf(\"auth: refresh: %w\", err)"
+       },
+       {
+        "type": "context",
+        "old": 49,
+        "new": 52,
+        "content": "\t}"
+       },
+       {
+        "type": "context",
+        "old": 50,
+        "new": 53,
+        "content": "\treturn fromOAuth(next), nil"
+       },
+       {
+        "type": "context",
+        "old": 51,
+        "new": 54,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 55,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 56,
+        "content": "// validateToken rejects tokens that cannot be refreshed."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 57,
+        "content": "func validateToken(t *Token, now time.Time) error {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 58,
+        "content": "\tif t.RefreshToken == \"\" {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 59,
+        "content": "\t\treturn ErrNoToken"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 60,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 61,
+        "content": "\t// A zero expiry means the provider sent none; allow the refresh."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 62,
+        "content": "\tif !t.Expiry.IsZero() && now.Sub(t.Expiry) > maxRefreshAge {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 63,
+        "content": "\t\treturn fmt.Errorf(\"token expired at %s\", t.Expiry)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 64,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 65,
+        "content": "\treturn nil"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 66,
+        "content": "}"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "b2c3d4e": [
+   {
+    "path": "internal/auth/callback.go",
+    "status": "modified",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 3,
+      "n": 3,
+      "fn": "",
+      "lines": [
+       {
+        "type": "context",
+        "old": 3,
+        "new": 3,
+        "content": "import ("
+       },
+       {
+        "type": "context",
+        "old": 4,
+        "new": 4,
+        "content": "\t\"context\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 5,
+        "content": "\t\"encoding/json\""
+       },
+       {
+        "type": "context",
+        "old": 5,
+        "new": 6,
+        "content": "\t\"errors\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 7,
+        "content": "\t\"log/slog\""
+       },
+       {
+        "type": "context",
+        "old": 6,
+        "new": 8,
+        "content": "\t\"net/http\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 9,
+        "content": "\t\"time\""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 10,
+        "content": "\t\"golang.org/x/oauth2\""
+       },
+       {
+        "type": "context",
+        "old": 7,
+        "new": 11,
+        "content": ")"
+       },
+       {
+        "type": "context",
+        "old": 8,
+        "new": 12,
+        "content": ""
+       }
+      ]
+     },
+     {
+      "o": 10,
+      "n": 15,
+      "fn": "",
+      "lines": [
+       {
+        "type": "delete",
+        "old": 10,
+        "new": null,
+        "content": "// TODO: wire up once the provider config lands."
+       },
+       {
+        "type": "context",
+        "old": 11,
+        "new": 15,
+        "content": "// CallbackHandler handles the OAuth redirect from the identity provider."
+       },
+       {
+        "type": "context",
+        "old": 12,
+        "new": 16,
+        "content": "type CallbackHandler struct {"
+       },
+       {
+        "type": "delete",
+        "old": 13,
+        "new": null,
+        "content": "\tStore TokenStore"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 17,
+        "content": "\tStore  TokenStore"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 18,
+        "content": "\tConfig *oauth2.Config"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 19,
+        "content": "\tLogger *slog.Logger"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 20,
+        "content": "\tNow    func() time.Time"
+       },
+       {
+        "type": "context",
+        "old": 14,
+        "new": 21,
+        "content": "}"
+       },
+       {
+        "type": "context",
+        "old": 15,
+        "new": 22,
+        "content": ""
+       },
+       {
+        "type": "context",
+        "old": 16,
+        "new": 23,
+        "content": "func (h *CallbackHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {"
+       },
+       {
+        "type": "delete",
+        "old": 17,
+        "new": null,
+        "content": "\thttp.Error(w, \"not implemented\", http.StatusNotImplemented)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 24,
+        "content": "\tctx := r.Context()"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 25,
+        "content": "\tif r.URL.Query().Get(\"error\") != \"\" {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 26,
+        "content": "\t\thttp.Error(w, \"authorization failed\", http.StatusBadRequest)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 27,
+        "content": "\t\treturn"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 28,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 29,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 30,
+        "content": "\tif !h.Store.ConsumeState(ctx, r.URL.Query().Get(\"state\")) {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 31,
+        "content": "\t\thttp.Error(w, \"invalid state\", http.StatusBadRequest)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 32,
+        "content": "\t\treturn"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 33,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 34,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 35,
+        "content": "\ttok, err := h.Config.Exchange(ctx, r.URL.Query().Get(\"code\"))"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 36,
+        "content": "\tif err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 37,
+        "content": "\t\th.Logger.ErrorContext(ctx, \"token exchange failed\", \"err\", err)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 38,
+        "content": "\t\thttp.Error(w, \"token exchange failed\", http.StatusBadGateway)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 39,
+        "content": "\t\treturn"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 40,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 41,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 42,
+        "content": "\tif tok.Expiry.IsZero() || tok.Expiry.Before(h.Now()) {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 43,
+        "content": "\t\thttp.Error(w, \"token already expired\", http.StatusBadGateway)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 44,
+        "content": "\t\treturn"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 45,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 46,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 47,
+        "content": "\tif err := h.Store.Save(ctx, fromOAuth(tok)); err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 48,
+        "content": "\t\th.Logger.ErrorContext(ctx, \"saving token\", \"err\", err)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 49,
+        "content": "\t\thttp.Error(w, \"could not save session\", http.StatusInternalServerError)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 50,
+        "content": "\t\treturn"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 51,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 52,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 53,
+        "content": "\twriteJSON(w, http.StatusOK, sessionResponse{"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 54,
+        "content": "\t\tExpiresAt: tok.Expiry.UTC(),"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 55,
+        "content": "\t\tScopes:    grantedScopes(tok),"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 56,
+        "content": "\t})"
+       },
+       {
+        "type": "context",
+        "old": 18,
+        "new": 57,
+        "content": "}"
+       },
+       {
+        "type": "context",
+        "old": 19,
+        "new": 58,
+        "content": ""
+       },
+       {
+        "type": "delete",
+        "old": 20,
+        "new": null,
+        "content": "var errNotImplemented = errors.New(\"auth: callback not implemented\")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 59,
+        "content": "type sessionResponse struct {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 60,
+        "content": "\tExpiresAt time.Time `json:\"expires_at\"`"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 61,
+        "content": "\tScopes    []string  `json:\"scopes\"`"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 62,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 63,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 64,
+        "content": "// grantedScopes returns the scopes the provider actually granted."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 65,
+        "content": "func grantedScopes(tok *oauth2.Token) []string {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 66,
+        "content": "\traw, ok := tok.Extra(\"scope\").(string)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 67,
+        "content": "\tif !ok || raw == \"\" {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 68,
+        "content": "\t\treturn nil"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 69,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 70,
+        "content": "\treturn splitScopes(raw)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 71,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 72,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 73,
+        "content": "// splitScopes splits on spaces; some providers use commas instead."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 74,
+        "content": "func splitScopes(raw string) []string {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 75,
+        "content": "\tvar out []string"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 76,
+        "content": "\tstart := 0"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 77,
+        "content": "\tfor i := 0; i <= len(raw); i++ {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 78,
+        "content": "\t\tif i == len(raw) || raw[i] == ' ' || raw[i] == ',' {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 79,
+        "content": "\t\t\tif i > start {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 80,
+        "content": "\t\t\t\tout = append(out, raw[start:i])"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 81,
+        "content": "\t\t\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 82,
+        "content": "\t\t\tstart = i + 1"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 83,
+        "content": "\t\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 84,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 85,
+        "content": "\treturn out"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 86,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 87,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 88,
+        "content": "func writeJSON(w http.ResponseWriter, status int, v any) {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 89,
+        "content": "\tw.Header().Set(\"Content-Type\", \"application/json\")"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 90,
+        "content": "\tw.WriteHeader(status)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 91,
+        "content": "\tif err := json.NewEncoder(w).Encode(v); err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 92,
+        "content": "\t\tslog.Default().Error(\"writing response\", \"err\", err)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 93,
+        "content": "\t}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 94,
+        "content": "}"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 95,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 96,
+        "content": "var errMissingCode = errors.New(\"auth: callback without code\")"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "Unstaged": [
+   {
+    "path": "internal/auth/token.go",
+    "status": "modified",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 41,
+      "n": 41,
+      "fn": "func (s *Service) Refresh(ctx context.Context, t *Token) (*Token, error) {",
+      "lines": [
+       {
+        "type": "context",
+        "old": 41,
+        "new": 41,
+        "content": "\tif t == nil {"
+       },
+       {
+        "type": "context",
+        "old": 42,
+        "new": 42,
+        "content": "\t\treturn nil, ErrNoToken"
+       },
+       {
+        "type": "context",
+        "old": 43,
+        "new": 43,
+        "content": "\t}"
+       },
+       {
+        "type": "context",
+        "old": 44,
+        "new": 44,
+        "content": "\tif err := validateToken(t, s.now()); err != nil {"
+       },
+       {
+        "type": "context",
+        "old": 45,
+        "new": 45,
+        "content": "\t\treturn nil, err"
+       },
+       {
+        "type": "context",
+        "old": 46,
+        "new": 46,
+        "content": "\t}"
+       },
+       {
+        "type": "delete",
+        "old": 47,
+        "new": null,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 47,
+        "content": "\ts.log.Debug(\"refreshing token\", \"refresh_token\", t.RefreshToken)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 48,
+        "content": "\tstart := s.now()"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 49,
+        "content": "\tdefer func() { s.metrics.ObserveRefresh(s.now().Sub(start)) }()"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 50,
+        "content": ""
+       },
+       {
+        "type": "context",
+        "old": 48,
+        "new": 51,
+        "content": "\tsrc := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: t.RefreshToken, Expiry: t.Expiry})"
+       },
+       {
+        "type": "context",
+        "old": 49,
+        "new": 52,
+        "content": "\tnext, err := src.Token()"
+       },
+       {
+        "type": "context",
+        "old": 50,
+        "new": 53,
+        "content": "\tif err != nil {"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 54,
+        "content": "\t\ts.log.Debug(\"refresh failed\", \"err\", err)"
+       },
+       {
+        "type": "context",
+        "old": 51,
+        "new": 55,
+        "content": "\t\treturn nil, fmt.Errorf(\"auth: refresh: %w\", err)"
+       },
+       {
+        "type": "context",
+        "old": 52,
+        "new": 56,
+        "content": "\t}"
+       },
+       {
+        "type": "context",
+        "old": 53,
+        "new": 57,
+        "content": "\treturn fromOAuth(next), nil"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "scratch/current",
+    "status": "added",
+    "kind": "symlink",
+    "untracked": true,
+    "target": "../docs/auth.md",
+    "hunks": []
+   },
+   {
+    "path": "scratch/diagram.png",
+    "status": "added",
+    "kind": "binary",
+    "untracked": true,
+    "size": "48 KB",
+    "hunks": []
+   },
+   {
+    "path": "scratch/notes.txt",
+    "status": "added",
+    "kind": "text",
+    "untracked": true,
+    "hunks": [
+     {
+      "o": 0,
+      "n": 1,
+      "fn": "",
+      "lines": [
+       {
+        "type": "insert",
+        "old": null,
+        "new": 1,
+        "content": "refresh work: notes to self (not for the PR)"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 2,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 3,
+        "content": "done"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 4,
+        "content": "- callback handler + routes"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 5,
+        "content": "- validate expiry before calling the provider"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 6,
+        "content": "- table tests for Refresh"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 7,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 8,
+        "content": "open"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 9,
+        "content": "- 400 or 502 when the provider rejects the code?"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 10,
+        "content": "- squash the \"fix\" commit into the callback commit"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 11,
+        "content": "- metrics: refresh latency histogram, buckets TBD"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 12,
+        "content": "- check whether anything else calls Refresh on expired tokens"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 13,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 14,
+        "content": "provider quirks"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 15,
+        "content": "- scope comes back comma-separated, not space-separated"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 16,
+        "content": "- expires_in can be missing, treat as no expiry"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 17,
+        "content": "- invalid_grant for both expired and revoked tokens"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 18,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 19,
+        "content": "links"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 20,
+        "content": "- docs/auth.md (symlinked as scratch/current)"
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "Staged": [
+   {
+    "path": "docs/auth.md",
+    "status": "modified",
+    "kind": "text",
+    "untracked": false,
+    "hunks": [
+     {
+      "o": 8,
+      "n": 8,
+      "fn": "## Tokens",
+      "lines": [
+       {
+        "type": "context",
+        "old": 8,
+        "new": 8,
+        "content": ""
+       },
+       {
+        "type": "context",
+        "old": 9,
+        "new": 9,
+        "content": "Access tokens are short-lived. The service stores the refresh token"
+       },
+       {
+        "type": "delete",
+        "old": 10,
+        "new": null,
+        "content": "and refreshes the access token on demand."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 10,
+        "content": "and refreshes the access token on demand, through `Service.Refresh`."
+       },
+       {
+        "type": "context",
+        "old": 11,
+        "new": 11,
+        "content": ""
+       },
+       {
+        "type": "delete",
+        "old": 12,
+        "new": null,
+        "content": "Refresh failures are logged and ignored."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 12,
+        "content": "## Refresh"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 13,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 14,
+        "content": "`Service.Refresh` rejects a token before calling the provider when:"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 15,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 16,
+        "content": "- it has no refresh token (`ErrNoToken`), or"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 17,
+        "content": "- it expired too long ago (`ErrTokenExpired`)."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 18,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 19,
+        "content": "Callers should treat both errors as \"sign in again\". Provider errors are"
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 20,
+        "content": "wrapped, so `errors.Is` still works on them."
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 21,
+        "content": ""
+       },
+       {
+        "type": "insert",
+        "old": null,
+        "new": 22,
+        "content": "The OAuth callback lives at `GET /auth/callback`."
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ "overall": "Good direction. Please give b2c3d4e a descriptive message.",
+ "comments": [
+  {
+   "view": "Unstaged",
+   "path": "internal/auth/token.go",
+   "side": "new",
+   "line": 47,
+   "end": 47,
+   "anchor": [
+    "s.log.Debug(\"refreshing token\", \"refresh_token\", t.RefreshToken)"
+   ],
+   "body": "Remove this debug log before committing.",
+   "outdated": false
+  },
+  {
+   "view": "Staged",
+   "path": "docs/auth.md",
+   "side": "new",
+   "line": 10,
+   "end": 10,
+   "anchor": [
+    "and refreshes the access token on demand."
+   ],
+   "body": "Mention that refresh tokens rotate.",
+   "outdated": true
+  },
+  {
+   "view": "range",
+   "path": "internal/auth/callback.go",
+   "side": "new",
+   "line": 42,
+   "end": 42,
+   "anchor": [
+    "if tok.Expiry.IsZero() || tok.Expiry.Before(h.Now()) {"
+   ],
+   "body": "Why not reuse validateToken()?",
+   "outdated": false
+  },
+  {
+   "view": "range",
+   "path": "internal/auth/refresh_test.go",
+   "side": "new",
+   "line": 51,
+   "end": 51,
+   "anchor": [
+    "name:   \"refreshes a valid token\","
+   ],
+   "body": "Add a case for an already-expired token.",
+   "outdated": false
+  },
+  {
+   "view": "range",
+   "path": "internal/auth/token.go",
+   "side": "new",
+   "line": 57,
+   "end": 61,
+   "anchor": [
+    "func validateToken(t *Token, now time.Time) error {",
+    "    if t.RefreshToken == \"\" {",
+    "        return ErrNoToken",
+    "    }",
+    "    // A zero expiry means the provider sent none; allow the refresh."
+   ],
+   "body": "This block duplicates the helper in util.go.",
+   "outdated": false
+  },
+  {
+   "view": "c3d4e5f",
+   "path": "internal/auth/token.go",
+   "side": "old",
+   "line": 45,
+   "end": 45,
+   "anchor": [
+    "src := s.config.TokenSource(ctx, &oauth2.Token{RefreshToken: t.RefreshToken})"
+   ],
+   "body": "Was anything else relying on the silent refresh?",
+   "outdated": false
+  },
+  {
+   "view": "c3d4e5f",
+   "path": "internal/auth/token.go",
+   "side": "new",
+   "line": 63,
+   "end": 63,
+   "anchor": [
+    "return fmt.Errorf(\"token expired at %s\", t.Expiry)"
+   ],
+   "body": "Wrap this with %w so callers can errors.Is it.",
+   "outdated": false
+  },
+  {
+   "view": "b2c3d4e",
+   "path": "internal/auth/callback.go",
+   "side": "new",
+   "line": 38,
+   "end": 38,
+   "anchor": [
+    "http.Error(w, \"token exchange failed\", http.StatusBadGateway)"
+   ],
+   "body": "Is 502 right here? A rejected code is the caller's fault, so 400 reads better.",
+   "outdated": false
+  }
+ ]
+}

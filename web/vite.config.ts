@@ -9,6 +9,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 // that `//go:embed all:dist` in `internal/assets/assets.go` picks it up.
 export default defineConfig({
   plugins: [react()],
+  // The dev server forwards API requests to the daemon; changeOrigin makes
+  // the Host header one the daemon accepts.
+  server: {
+    proxy: { '/api': { target: 'http://127.0.0.1:7417', changeOrigin: true } },
+  },
   build: {
     outDir: resolve(here, '../internal/assets/dist'),
     emptyOutDir: true,

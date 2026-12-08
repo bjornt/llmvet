@@ -1,0 +1,271 @@
+package client_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"llmvet/internal/client"
+	"llmvet/internal/llmvettest"
+)
+
+// startReview starts a client in the background and returns its id and a
+// channel with its outcome once it ends.
+func startReview(t *testing.T, h *llmvettest.Harness, o client.Options, ctx context.Context) (string, chan outcome) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	o.Server, o.Stdout, o.Stderr = "unix:"+h.Client, &out, &errOut
+	o.FingerprintEvery = 200 * time.Millisecond
+	ch := make(chan outcome, 1)
+	go func() {
+		ch <- outcome{code: client.Run(ctx, o, []string{"main.."}), stdout: out.String(), stderr: errOut.String()}
+	}()
+	var id string
+	for range 200 {
+		var list []map[string]any
+		h.API("GET", "/api/reviews", "", &list)
+		if len(list) > 0 {
+			id = list[0]["id"].(string)
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if id == "" {
+		t.Fatal("the review never registered")
+	}
+	return id, ch
+}
+
+type outcome struct {
+	code           int
+	stdout, stderr string
+}
+
+func wait(t *testing.T, ch chan outcome) outcome {
+	t.Helper()
+	select {
+	case o := <-ch:
+		return o
+	case <-time.After(30 * time.Second):
+		t.Fatal("the client didn't finish")
+		return outcome{}
+	}
+}
+
+func summary(t *testing.T, h *llmvettest.Harness, id string) map[string]any {
+	t.Helper()
+	var s map[string]any
+	if rec := h.API("GET", "/api/reviews/"+id, "", &s); rec.Code != 200 {
+		t.Fatalf("summary: status %d", rec.Code)
+	}
+	return s
+}
+
+// TestDaemonRestartMidReview: comments survive the restart, the client
+// reconnects and receives the decision.
+func TestDaemonRestartMidReview(t *testing.T) {
+	r := scratch(t)
+	t.Chdir(r.Dir)
+	feat := head(t, r)
+	h := llmvettest.Start(t, llmvettest.Options{})
+	defer h.Stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, ch := startReview(t, h, client.Options{}, ctx)
+	comment(t, h, id, feat, "feat.txt", 2, "Why `two`?")
+
+	h.Restart(llmvettest.Options{})
+	s := summary(t, h, id)
+	if s["state"] != "disconnected" && s["state"] != "open" {
+		t.Fatalf("state after restart = %v", s["state"])
+	}
+	var comments []map[string]any
+	h.API("GET", "/api/reviews/"+id+"/comments", "", &comments)
+	if len(comments) != 1 || comments[0]["body"] != "Why `two`?" {
+		t.Fatalf("comments after restart = %v", comments)
+	}
+	// The client reconnects by polling (within RetryEvery) and answers
+	// the stack request the prompt needs.
+	for range 100 {
+		if summary(t, h, id)["state"] == "open" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	finish(t, h, id, "submit")
+	o := wait(t, ch)
+	if o.code != 0 || !strings.Contains(o.stdout, "feat.txt:2 (added line)\n    two\n> Why `two`?\n") {
+		t.Fatalf("outcome = %d, stdout %q, stderr %q", o.code, o.stdout, o.stderr)
+	}
+	if !strings.Contains(o.stdout, "Commit "+feat[:7]+" (Add feature)") {
+		t.Errorf("stdout = %q", o.stdout)
+	}
+}
+
+// binary is the llmvet executable TestMain builds, for tests that kill
+// a real client process.
+var binary string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "llmvet-test-")
+	if err != nil {
+		panic(err)
+	}
+	binary = filepath.Join(dir, "llmvet")
+	build := exec.Command("go", "build", "-o", binary, "llmvet/cmd/llmvet")
+	if out, err := build.CombinedOutput(); err != nil {
+		panic(fmt.Sprintf("building llmvet: %v: %s", err, out))
+	}
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// TestClientKilled: without its client, the review is disconnected and
+// can still be finished; `--review` from the same credential gets the
+// decision, and another credential can't.
+func TestClientKilled(t *testing.T) {
+	r := scratch(t)
+	t.Chdir(r.Dir)
+	h := llmvettest.Start(t, llmvettest.Options{DisconnectAfter: 300 * time.Millisecond})
+	defer h.Stop()
+	cmd := exec.Command(binary, "main..")
+	cmd.Env = append(os.Environ(), "LLMVET_SERVER=unix:"+h.Client)
+	cmd.Dir = r.Dir
+	var errOut bytes.Buffer
+	cmd.Stderr = &errOut
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	var id string
+	for range 200 {
+		if strings.Contains(errOut.String(), " open at ") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := fmt.Sscanf(errOut.String(), "llmvet: review %s open at", &id); err != nil || id == "" {
+		t.Fatalf("stderr = %q", errOut.String())
+	}
+	// The view loaded while the client lived stays commentable.
+	var vd map[string]any
+	h.API("GET", "/api/reviews/"+id+"/view?v=staged", "", &vd)
+	// Killed: nothing more reaches the daemon, so it gives the client up.
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	var sm map[string]any
+	for range 50 {
+		sm = summary(t, h, id)
+		if sm["state"] == "disconnected" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if sm["state"] != "disconnected" {
+		t.Fatalf("state = %v, want disconnected", sm["state"])
+	}
+	req, _ := json.Marshal(map[string]any{"view": "staged", "etag": vd["etag"], "path": "staged.txt", "side": "new", "start_line": 1, "end_line": 1, "body": "Drop this."})
+	if rec := h.API("POST", "/api/reviews/"+id+"/comments", string(req), nil); rec.Code != 201 {
+		t.Fatalf("comment on a disconnected review: status %d: %s", rec.Code, rec.Body.String())
+	}
+	finish(t, h, id, "approve")
+
+	reattach := exec.Command(binary, "--review", id)
+	reattach.Env, reattach.Dir = cmd.Env, r.Dir
+	var reout bytes.Buffer
+	reattach.Stdout, reattach.Stderr = &reout, &errOut
+	if err := reattach.Run(); err != nil {
+		t.Fatalf("reattach: %v (stderr %q)", err, errOut.String())
+	}
+	if !strings.Contains(reout.String(), "Staged: staged.txt:1 (added line)") {
+		t.Fatalf("reattach stdout = %q, stderr %q", reout.String(), errOut.String())
+	}
+	// Another credential can't take the review over.
+	if rec := h.SocketRequest(h.Sandbox, "POST", "/v1/reviews/"+id+"/attach", "", "{}", nil); rec.StatusCode != 404 {
+		t.Errorf("attach from the sandbox socket: status %d, want 404", rec.StatusCode)
+	}
+}
+
+// TestInterrupted runs the client until it is interrupted, as Ctrl-C does:
+// the review is aborted and nothing is printed.
+func TestInterrupted(t *testing.T) {
+	r := scratch(t)
+	t.Chdir(r.Dir)
+	h := llmvettest.Start(t, llmvettest.Options{})
+	defer h.Stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	id, ch := startReview(t, h, client.Options{}, ctx)
+	cancel()
+	o := wait(t, ch)
+	if o.code != 130 || o.stdout != "" {
+		t.Fatalf("outcome = %d, stdout %q", o.code, o.stdout)
+	}
+	if s := summary(t, h, id); s["state"] != "aborted" {
+		t.Errorf("state = %v, want aborted", s["state"])
+	}
+}
+
+// TestDiscard: the reviewer discards the review; the client exits 130 with
+// nothing on stdout.
+func TestDiscard(t *testing.T) {
+	r := scratch(t)
+	t.Chdir(r.Dir)
+	h := llmvettest.Start(t, llmvettest.Options{})
+	defer h.Stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, ch := startReview(t, h, client.Options{}, ctx)
+	finish(t, h, id, "discard")
+	o := wait(t, ch)
+	if o.code != 130 || o.stdout != "" {
+		t.Fatalf("outcome = %d, stdout %q", o.code, o.stdout)
+	}
+}
+
+// TestServiceNotRunning: the client fails with the message from the plan,
+// exit 1, or 2 with --exit-code.
+func TestServiceNotRunning(t *testing.T) {
+	for _, tc := range []struct {
+		exitCode bool
+		want     int
+	}{{false, 1}, {true, 2}} {
+		var out, errOut bytes.Buffer
+		code := client.Run(context.Background(), client.Options{Server: "unix:" + t.TempDir() + "/missing.sock", ExitCode: tc.exitCode, Stdout: &out, Stderr: &errOut}, nil)
+		if code != tc.want {
+			t.Errorf("exit code = %d, want %d", code, tc.want)
+		}
+		for _, want := range []string{"no llmvet service at unix:", "no such file or directory", "systemctl --user enable --now llmvet.socket", "Or in a shell:   llmvet serve", "mount the service's sandbox socket and set LLMVET_SERVER"} {
+			if !strings.Contains(errOut.String(), want) {
+				t.Errorf("stderr lacks %q: %q", want, errOut.String())
+			}
+		}
+		if out.Len() != 0 {
+			t.Errorf("stdout = %q", out.String())
+		}
+	}
+}
+
+// TestApproveWithoutComments: approving with no comment prints nothing.
+func TestApproveWithoutComments(t *testing.T) {
+	r := scratch(t)
+	t.Chdir(r.Dir)
+	h := llmvettest.Start(t, llmvettest.Options{})
+	defer h.Stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, ch := startReview(t, h, client.Options{}, ctx)
+	finish(t, h, id, "approve")
+	o := wait(t, ch)
+	if o.code != 0 || o.stdout != "" {
+		t.Fatalf("outcome = %d, stdout %q", o.code, o.stdout)
+	}
+}
