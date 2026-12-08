@@ -131,6 +131,16 @@ func Start(ctx context.Context, opts Options, args []string) (*Session, error) {
 	var src review.Source
 	var hashLen int
 	var reg *registerResult
+	// Until the loop takes it over, every way out closes the source.
+	closeSource := func() {
+		if closer, ok := src.(io.Closer); ok {
+			_ = closer.Close()
+		}
+	}
+	fail := func(err error) (*Session, error) {
+		closeSource()
+		return nil, err
+	}
 	if opts.ReviewID != "" {
 		// Reattaching: the daemon says which scope the review was
 		// registered with, and the repository is opened for it.
@@ -143,10 +153,10 @@ func Start(ctx context.Context, opts Options, args []string) (*Session, error) {
 		// unknown revision is the client's error to report.
 		src, hashLen, err = openSource(ctx, opts, scope)
 		if err != nil {
-			return nil, err
+			return fail(err)
 		}
 		if _, err := src.Stack(ctx); err != nil {
-			return nil, err
+			return fail(err)
 		}
 		toplevel, name := repoName(src)
 		reg, err = api.register(ctx, registerRequest{
@@ -156,26 +166,21 @@ func Start(ctx context.Context, opts Options, args []string) (*Session, error) {
 			HashLen: hashLen,
 		})
 		if err != nil {
-			return nil, err
+			return fail(err)
 		}
 	}
 	if opts.ReviewID != "" {
 		wire := reg.Review.Scope
 		src, hashLen, err = openSource(ctx, opts, review.Scope{Requested: wire.Requested, BaseExpr: wire.BaseExpr, TipExpr: wire.TipExpr})
 		if err != nil {
-			return nil, err
+			return fail(err)
 		}
 		if g, ok := src.(*review.GitSource); ok && reg.Review.HashLen != g.HashLen() {
-			return nil, errors.New("the repository's object format differs from the review's")
+			return fail(errors.New("the repository's object format differs from the review's"))
 		}
 	}
 	// The source stays open for as long as the loop reads the repository:
 	// the goroutine that runs it closes it.
-	closeSource := func() {
-		if closer, ok := src.(io.Closer); ok {
-			_ = closer.Close()
-		}
-	}
 	fmt.Fprintf(stderr, "llmvet: review %s open at %s\n", reg.ReviewID, reg.URL)
 	s := &Session{ID: reg.ReviewID, URL: reg.URL, api: api, done: make(chan Result, 1)}
 	if reg.Decision != nil {
