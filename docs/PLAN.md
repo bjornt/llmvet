@@ -155,8 +155,9 @@ stateDiagram-v2
   loaded, and changes to the index or working tree, can't be fetched. The
   reviewer can still finish; the prompt is available through Copy, and a
   reconnecting client (same review id) receives the decision.
-- **Finished / Aborted**: read-only, listed on the home page, kept for a
-  configurable time (default 14 days).
+- **Finished / Aborted**: read-only, listed on the home page, kept for
+  `retention_days` in `config.json` (default 14, 0 keeps them) in memory
+  and on disk, then removed.
 - Closing the browser tab no longer aborts anything: the review stays open
   in the daemon. Aborting is an explicit "Discard review" action in the UI,
   or Ctrl-C in the client.
@@ -187,7 +188,8 @@ about itself (host label, repository path) is displayed as a claim.
     { "path": "$XDG_RUNTIME_DIR/llmvet/client.sock",  "name": "host",      "trusted": true },
     { "path": "$XDG_RUNTIME_DIR/llmvet/sandbox.sock", "name": "sandboxes", "trusted": false }
   ],
-  "client_tcp": ""
+  "client_tcp": "",
+  "retention_days": 14
 }
 ```
 
@@ -1162,7 +1164,8 @@ a fake `Source` and a fake client speaking the protocol.
 | Client sends a blob whose content doesn't match its id | Daemon | Rejected |
 | Client sends oversized or malformed data | Daemon | Rejected or marked truncated; the daemon keeps serving |
 | Comment create with a path or line not in the shown view | Daemon | `400` |
-| UI request without cookie, wrong `Origin`, or wrong `Host` | Daemon | `403` |
+| UI request without the session cookie | Daemon | `401` |
+| UI request with the wrong `Origin` or `Host` | Daemon | `403` |
 | Reattach with another credential | Daemon | `404` |
 | Service not running | Client | Message from 6.1; exit 1, or 2 with `--exit-code` |
 | `--exit-code` outcomes | Client against a fake daemon | 0 / 0 / 1 / 130 / 2 per 6.1 |
@@ -1673,6 +1676,43 @@ commits and ranges can be reviewed.
   ./...` now passes there three times over. Thirteen protections were each
   removed once with `go test -overlay` and the test that covers each
   failed.
+
+After a review of phase 2:
+- The client's loop owns the repository source and closes it when it
+  ends; `Start` used to close it while the loop still read working-tree
+  files.
+- A review's cache knows its review id, so a pinned blob lands in that
+  review's directory and survives a restart.
+- Uncommitted views are served from the cache until the client reports
+  a change; with the client away, `stack` and `view` answer from the
+  cache with `"stale": true` on both (4.2), and `503` only for what was
+  never loaded. The ported UI shows a banner.
+- The client sends `stack_changed` once per change (and once at the
+  start, with the first fingerprint), not on every check, and honours
+  `FingerprintEvery`.
+- A discarded review's `decision` carries the 6.4 report with `decision:
+  "discard"` and an empty `text`; `finish` answers the UI's `Decision`
+  (`kind`, `text`, `json`) for all three outcomes.
+- `ClientConnected` comes from the last poll. `login-code` needs a
+  trusted credential. Revoking a token marks its open reviews
+  disconnected, with their client keys dead and comments kept.
+- The client listeners have a read timeout (95 s) and hold at most 64
+  connections each; over it a connection is closed at once. A daemon
+  that restarts while the old one still holds its socket waits up to 3 s
+  for it; a failed start removes the sockets it bound.
+- A file with more than 100 000 hunks is an error; the daemon sets
+  `truncated` and `stale` itself; negative stats and commit counts are
+  refused.
+- A record over 64 MiB is refused on save as on load. Records are
+  written outside the daemon's lock, by a writer that keeps the latest
+  record of each review.
+- The demo review never becomes disconnected and is never written.
+- In `--json`, only a path that isn't valid UTF-8 is C-quoted, with
+  `path_quoted: true`. In the prompt, a path with a C1 control is quoted
+  byte by byte as Git does (`\302\233`).
+- Bad `context`, `whitespace`, `limit` and `before` answer `400`.
+- The `share/` outcome mapping is tested over the four decisions, the
+  missing service and an interrupted client (`npm test` in `share/`).
 
 ### 9.5 Phase 3: the new UI (release 0.6.0)
 
