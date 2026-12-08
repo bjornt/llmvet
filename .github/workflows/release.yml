@@ -2,8 +2,8 @@ name: release
 
 # Publish a GitHub Release with the snaps and per-architecture executables.
 #
-# The binaries are NOT rebuilt here. The snap is built on Launchpad and
-# published to the Snap Store for every architecture; this workflow downloads
+# The binaries are NOT rebuilt here. The snap is published to the Snap Store
+# for every architecture; this workflow downloads
 # those exact snaps, verifies them, extracts bin/llmvet from each, and attaches
 # everything to the release. That keeps the released executables bit-identical
 # to what store users get.
