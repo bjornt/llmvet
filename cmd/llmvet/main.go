@@ -57,6 +57,10 @@ func main() {
 	case "token":
 		code = token(args[1:])
 	case "mcp":
+		if asksHelp(args[1:]) {
+			fmt.Fprint(os.Stderr, usageText)
+			os.Exit(0)
+		}
 		code = mcpRun()
 	case "--version", "version", "-version":
 		fmt.Println(Version)
@@ -64,6 +68,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, usageText)
 	default:
 		flags, rest, err := clientFlags(args)
+		if errors.Is(err, flag.ErrHelp) {
+			// The flag package printed the usage already.
+			os.Exit(0)
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "llmvet: %v\n%s", err, usageText)
 			os.Exit(1)
@@ -78,15 +86,11 @@ func clientFlags(args []string) (client.Options, []string, error) {
 	f := flag.NewFlagSet("llmvet", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	f.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
-	f.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
 	o := client.Options{Version: Version, Token: os.Getenv("LLMVET_TOKEN"), Server: os.Getenv("LLMVET_SERVER")}
 	f.BoolVar(&o.ExitCode, "exit-code", false, "exit 1 for submit, 0 for approve, 130 for discard, 2 for errors")
 	f.BoolVar(&o.JSON, "json", false, "print the decision as JSON")
 	f.StringVar(&o.ReviewID, "review", "", "reattach to a review by its id")
 	if err := f.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return o, nil, err
-		}
 		return o, nil, err
 	}
 	return o, f.Args(), nil
