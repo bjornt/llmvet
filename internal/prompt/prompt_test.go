@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"llmvet/internal/gittest"
 )
 
 func TestFormat_MatchesPlanExample(t *testing.T) {
@@ -238,5 +242,38 @@ func TestJSON_Report(t *testing.T) {
 	}
 	if strings.Contains(report.Comments[0].AnchorText[0], "<U+") {
 		t.Errorf("anchor text was sanitised in JSON: %q", report.Comments[0].AnchorText)
+	}
+}
+
+// TestPath_MatchesGit: Path prints a name as Git does with
+// core.quotePath=true, for a C1 control (U+009B), an invalid byte and a
+// plain name.
+func TestPath_MatchesGit(t *testing.T) {
+	dir := gittest.New(t).Dir
+	names := []string{"plain.txt", "c\u009b" + ".txt", "bad\xff.txt"}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("git", "-c", "core.quotePath=true", "ls-files")
+	cmd.Dir = dir
+	add := exec.Command("git", "add", "-A")
+	add.Dir = dir
+	if out, err := add.CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, out)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git ls-files: %v", err)
+	}
+	var lines []string
+	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		lines = append(lines, line)
+	}
+	for _, name := range names {
+		if !slices.Contains(lines, Path(name)) {
+			t.Errorf("Path(%q) = %q; Git prints %q", name, Path(name), lines)
+		}
 	}
 }

@@ -96,7 +96,7 @@ func quotePath(s string) string {
 			fmt.Fprintf(&b, "\\%03o", s[i])
 		case r >= 0x80 && r <= 0x9f:
 			// A C1 control: octal per byte, as Git prints it.
-			for _, c := range s[i : i+n] {
+			for _, c := range []byte(s[i : i+n]) {
 				fmt.Fprintf(&b, "\\%03o", c)
 			}
 		default:
