@@ -29,7 +29,7 @@ just test   # runs go test ./...
 ## Check
 
 ```sh
-just check  # builds the web bundle, then runs go vet and go test
+just check  # builds the web bundle, then runs go vet, go test and the share/ tests
 ```
 
 Git behaviour is tested against real temporary repositories built in the test (`internal/gittest`), never against mocked Git output. The daemon is tested against a fake `Source` and a fake client speaking the protocol (`internal/daemon/protocol_test.go`), and end to end with the real client and a temporary repository (`internal/client`). Tests isolate themselves from the user's Git configuration (`gittest.Isolate`) and from the user's llmvet configuration (temporary `XDG_*` directories). The SSH signature test skips with a message when `ssh-keygen` is missing.

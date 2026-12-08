@@ -163,8 +163,9 @@ stateDiagram-v2
   or Ctrl-C in the client.
 - The daemon caches: commit metadata by SHA, diffs of commit views by view
   and options (both immutable), and blobs by object id (content-addressed,
-  so also immutable). Uncommitted views are cached by their latest ETag.
-  Reviews, comments, and the blobs comments are anchored to are persisted
+  so also immutable). An uncommitted view is kept for a client that is
+  away; while the client polls, every request asks it again, since the
+  fingerprint counts lines and doesn't notice every edit. Reviews, comments, and the blobs comments are anchored to are persisted
   under `$XDG_STATE_HOME/llmvet/`, so a daemon restart loses nothing a
   comment needs.
 
@@ -1641,9 +1642,10 @@ commits and ranges can be reviewed.
   when the browser isn't logged in.
 - Reattaching is `POST /v1/reviews/{id}/attach`; an aborted review answers
   with `decision` `discard`, and the client exits 130.
-- Uncommitted views are cached until the client reports a changed
-  fingerprint (the `stack_changed` event); the next request asks the client
-  again and answers `If-None-Match` with the new ETag. The client also
+- While the client is connected, every request for an uncommitted view
+  asks the client again and answers `If-None-Match` with 304 or the new
+  ETag; the ported UI asks every 2 s. The `stack_changed` event drops the
+  cached uncommitted views, which then serve a client that is away. The client also
   sends the event when signature checks finish, and the summary carries
   `stack_version`, which changes whenever the daemon holds a new stack.
 - `anchor_text` is the commented lines as the shown diff gives them, not
@@ -1683,10 +1685,13 @@ After a review of phase 2:
   files.
 - A review's cache knows its review id, so a pinned blob lands in that
   review's directory and survives a restart.
-- Uncommitted views are served from the cache until the client reports
-  a change; with the client away, `stack` and `view` answer from the
-  cache with `"stale": true` on both (4.2), and `503` only for what was
-  never loaded. The ported UI shows a banner.
+- With the client away, `stack` and `view` answer from the cache with
+  `"stale": true` on both (4.2), and `503` only for what was never
+  loaded. The ported UI shows a banner. While the client is connected,
+  an uncommitted view is asked for again on every request: the
+  fingerprint (1.6) counts lines, so an edit that keeps the counts
+  sends no `stack_changed`, and the first implementation served the
+  cached view until one came.
 - The client sends `stack_changed` once per change (and once at the
   start, with the first fingerprint), not on every check, and honours
   `FingerprintEvery`.
@@ -1712,7 +1717,14 @@ After a review of phase 2:
   byte by byte as Git does (`\302\233`).
 - Bad `context`, `whitespace`, `limit` and `before` answer `400`.
 - The `share/` outcome mapping is tested over the four decisions, the
-  missing service and an interrupted client (`npm test` in `share/`).
+  missing service and an interrupted client (`npm test` in `share/`);
+  `just check` runs it.
+- The MCP server reads on while a tool call blocks, so a
+  `notifications/cancelled` for `wait_for_review` aborts the review (the
+  daemon records it as discarded). `start_review` without a service
+  names the address from `LLMVET_SERVER`.
+- `llmvet mcp --help` prints the usage; `--help` after the client's
+  flags prints it once and exits 0.
 
 ### 9.5 Phase 3: the new UI (release 0.6.0)
 

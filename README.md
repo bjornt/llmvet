@@ -198,7 +198,7 @@ just web        # build the frontend bundle (writes internal/assets/dist/)
 just build      # compile bin/llmvet with the bundle embedded
 just demo-data  # regenerate internal/daemon/demo.json from open-design/review-data.js
 just test       # run Go tests
-just check      # build the web bundle, then go vet and go test
+just check      # build the web bundle, then go vet, go test and the share/ tests
 just clean      # remove build artifacts
 ```
 

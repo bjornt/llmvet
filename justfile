@@ -42,6 +42,7 @@ test:
 check: web
     go vet ./...
     go test ./...
+    cd {{share_dir}} && npm test
 
 clean:
     rm -rf bin {{dist_dir}} {{share_dir}}/node_modules {{share_dir}}/dist
