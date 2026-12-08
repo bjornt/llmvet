@@ -35,14 +35,20 @@ type conn struct {
 	done chan struct{}
 	// every is how often the stack is checked for a change.
 	every time.Duration
+	// pollCarriesData: the outstanding poll carries answers or an event,
+	// which would be lost if it were cut off.
+	pollCarriesData bool
 }
 
 // wakeUp ends the outstanding poll, so the next one leaves at once.
 func (c *conn) wakeUp() {
 	c.mu.Lock()
-	cancel := c.pollCtx
+	cancel, carries := c.pollCtx, c.pollCarriesData
 	c.mu.Unlock()
-	if cancel != nil {
+	// A poll that carries answers or an event is left to finish: the
+	// daemon may not have read its body yet. The event follows on the
+	// next poll.
+	if cancel != nil && !carries {
 		cancel()
 	}
 }
@@ -164,11 +170,12 @@ func (c *conn) pollOnce(ctx context.Context) (*daemon.Decision, error) {
 	}
 	pctx, cancel := context.WithCancel(ctx)
 	c.pollCtx = cancel
+	c.pollCarriesData = len(body.Responses) > 0 || len(body.Events) > 0
 	c.mu.Unlock()
 	defer func() {
 		cancel()
 		c.mu.Lock()
-		c.pollCtx = nil
+		c.pollCtx, c.pollCarriesData = nil, false
 		c.mu.Unlock()
 	}()
 
