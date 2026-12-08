@@ -36,15 +36,11 @@ func (s *RemoteSource) Stack(ctx context.Context) (*review.Stack, error) {
 		return r.local.Stack(ctx)
 	}
 	d.mu.Lock()
-	if r.Stack != nil && !r.stackDirty {
+	// A held stack answers until the client reports a change; with the
+	// client away it is the last one it sent, and says so.
+	if r.Stack != nil && (!r.stackDirty || r.State != StateOpen) {
 		st := cloneStack(r.Stack)
-		d.mu.Unlock()
-		return st, nil
-	}
-	if r.Stack != nil && r.State != StateOpen {
-		// The client is away: answer from the cache and say so.
-		st := cloneStack(r.Stack)
-		st.Stale = true
+		st.Stale = r.State != StateOpen
 		d.mu.Unlock()
 		return st, nil
 	}
