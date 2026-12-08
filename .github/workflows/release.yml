@@ -94,10 +94,7 @@ jobs:
                     sudo chown root:root /
                     sudo snap install --classic snapcraft
                   fi
-                  login_file="$RUNNER_TEMP/snap-store-login"
-                  printf '%s' "$SNAPCRAFT_STORE_CREDENTIALS" > "$login_file"
-                  snapcraft login --with "$login_file"
-                  rm -f "$login_file"
+                  snapcraft login
                   trap 'snapcraft logout || true' EXIT
 
                   # Each architecture has its own revision of the version.
