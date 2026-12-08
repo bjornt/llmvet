@@ -33,7 +33,7 @@ import (
 // Run starts the MCP stdio server and blocks until stdin is closed or ctx is
 // cancelled. It returns nil on clean shutdown.
 func Run(ctx context.Context, version string) error {
-	s := &mcpServer{version: version}
+	s := &mcpServer{version: version, calls: map[string]context.CancelFunc{}}
 	return s.run(ctx)
 }
 
@@ -43,6 +43,8 @@ type mcpServer struct {
 	enc     *json.Encoder
 
 	pending *pendingReview
+	// calls holds the cancel of each tool call in flight, by request id.
+	calls map[string]context.CancelFunc
 }
 
 // pendingReview is the review started by start_review and awaited by
@@ -158,12 +160,25 @@ func (s *mcpServer) run(ctx context.Context) error {
 		}
 	}
 
+	// Input's end: a call still in flight is cancelled, which aborts its
+	// review rather than leaving it waiting for the reviewer.
+	s.mu.Lock()
+	for _, cancel := range s.calls {
+		cancel()
+	}
+	if s.pending != nil {
+		s.pending.session.Abort()
+	}
+	s.mu.Unlock()
 	if err := scanner.Err(); err != nil && err != io.EOF {
 		return err
 	}
 	return nil
 }
 
+// handle answers one message. A tool call runs off the read loop, so a
+// notifications/cancelled for it is read while it blocks; the call ends
+// with the server's context too.
 func (s *mcpServer) handle(ctx context.Context, req *jsonrpcRequest) error {
 	switch req.Method {
 	case "initialize":
@@ -176,6 +191,19 @@ func (s *mcpServer) handle(ctx context.Context, req *jsonrpcRequest) error {
 	case "notifications/initialized":
 		// Client acknowledgement — nothing to do.
 
+	case "notifications/cancelled":
+		var params struct {
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		if req.Params != nil && json.Unmarshal(req.Params, &params) == nil {
+			s.mu.Lock()
+			cancel := s.calls[string(params.RequestID)]
+			s.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+		}
+
 	case "tools/list":
 		s.sendResult(req.ID, toolsListResult{Tools: toolDefs()})
 
@@ -187,21 +215,36 @@ func (s *mcpServer) handle(ctx context.Context, req *jsonrpcRequest) error {
 				return nil
 			}
 		}
+		if params.Name != "start_review" && params.Name != "wait_for_review" {
+			s.sendError(req.ID, -32602, fmt.Sprintf("unknown tool: %s", params.Name))
+			return nil
+		}
 		var progressToken json.RawMessage
 		if params.Meta != nil {
 			progressToken = params.Meta.ProgressToken
 		}
-		var result toolCallResult
-		switch params.Name {
-		case "start_review":
-			result = s.startReview(ctx)
-		case "wait_for_review":
-			result = s.waitForReview(ctx, progressToken)
-		default:
-			s.sendError(req.ID, -32602, fmt.Sprintf("unknown tool: %s", params.Name))
-			return nil
-		}
-		s.sendResult(req.ID, result)
+		callCtx, cancel := context.WithCancel(ctx)
+		id := string(req.ID)
+		s.mu.Lock()
+		s.calls[id] = cancel
+		s.mu.Unlock()
+		go func() {
+			defer func() {
+				cancel()
+				s.mu.Lock()
+				delete(s.calls, id)
+				s.mu.Unlock()
+			}()
+			var result toolCallResult
+			if params.Name == "start_review" {
+				// The review outlives this call: it runs on the
+				// server's context until wait_for_review ends it.
+				result = s.startReview(ctx)
+			} else {
+				result = s.waitForReview(callCtx, progressToken)
+			}
+			s.sendResult(req.ID, result)
+		}()
 
 	case "ping":
 		s.sendResult(req.ID, map[string]any{})
@@ -258,7 +301,7 @@ func (s *mcpServer) startReview(parentCtx context.Context) toolCallResult {
 	if err != nil {
 		cancel()
 		text := fmt.Sprintf("Failed to start the review: %v", err)
-		if msg, ok := client.Unreachable("", err); ok {
+		if msg, ok := client.Unreachable(os.Getenv("LLMVET_SERVER"), err); ok {
 			text = msg
 		}
 		return toolCallResult{

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -110,4 +111,109 @@ func TestToolsAreClients(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the MCP server didn't stop when stdin closed")
 	}
+}
+
+// startServer runs the MCP server on pipes over the harness's daemon and
+// returns the connection; closing it stops the server.
+func startServer(t *testing.T, h *llmvettest.Harness) *rpc {
+	t.Helper()
+	r := gittest.New(t)
+	r.Write("a.txt", "a\n")
+	r.Commit("base", "a.txt")
+	t.Chdir(r.Dir)
+	t.Setenv("LLMVET_SERVER", "unix:"+h.Client)
+	stdinR, stdinW, _ := os.Pipe()
+	stdoutR, stdoutW, _ := os.Pipe()
+	oldIn, oldOut := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = stdinR, stdoutW
+	t.Cleanup(func() { os.Stdin, os.Stdout = oldIn, oldOut })
+	done := make(chan struct{})
+	go func() { _ = mcp.Run(context.Background(), "test"); close(done) }()
+	t.Cleanup(func() {
+		stdinW.Close()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("the MCP server didn't stop when stdin closed")
+		}
+	})
+	return &rpc{in: stdinW, out: bufio.NewReader(stdoutR)}
+}
+
+// TestStartReviewWithoutService: with no service at the configured
+// address, start_review answers with the message that names the address and
+// how to start the service, as an error.
+func TestStartReviewWithoutService(t *testing.T) {
+	t.Chdir(gittest.New(t).Dir)
+	t.Setenv("LLMVET_SERVER", "unix:"+filepath.Join(t.TempDir(), "missing.sock"))
+	stdinR, stdinW, _ := os.Pipe()
+	stdoutR, stdoutW, _ := os.Pipe()
+	oldIn, oldOut := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = stdinR, stdoutW
+	t.Cleanup(func() { os.Stdin, os.Stdout = oldIn, oldOut })
+	go func() { _ = mcp.Run(context.Background(), "test") }()
+	c := &rpc{in: stdinW, out: bufio.NewReader(stdoutR)}
+	start := c.call("tools/call", map[string]any{"name": "start_review", "arguments": map[string]string{}})
+	if !start.Result.IsError {
+		t.Fatalf("start_review without a service = %+v, want an error", start)
+	}
+	text := start.Result.Content[0].Text
+	for _, want := range []string{"no llmvet service at", "set by LLMVET_SERVER", "llmvet serve"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("start_review's answer lacks %q: %q", want, text)
+		}
+	}
+	stdinW.Close()
+}
+
+// TestCancelledWaitAbortsReview: a notifications/cancelled for the waiting
+// call is read while it blocks; the review is aborted on the daemon and
+// wait_for_review answers that it was aborted.
+func TestCancelledWaitAbortsReview(t *testing.T) {
+	h := llmvettest.Start(t, llmvettest.Options{})
+	defer h.Stop()
+	c := startServer(t, h)
+	c.notify("notifications/initialized")
+	start := c.call("tools/call", map[string]any{"name": "start_review", "arguments": map[string]string{}})
+	if start.Error != nil || start.Result.IsError {
+		t.Fatalf("start_review = %+v", start)
+	}
+	// The wait is sent without reading its answer; then it is cancelled.
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": map[string]any{"name": "wait_for_review"}})
+	c.in.Write(append(b, '\n'))
+	b, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": 7}})
+	c.in.Write(append(b, '\n'))
+	var r reply
+	if err := json.Unmarshal([]byte(mustReadLine(t, c)), &r); err != nil || r.Error != nil {
+		t.Fatalf("wait_for_review = %+v (%v), want an answer", r, err)
+	}
+	if text := r.Result.Content[0].Text; !strings.Contains(text, "discarded") {
+		t.Errorf("wait_for_review after a cancel = %q, want the discarded answer", text)
+	}
+	var list []map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.API("GET", "/api/reviews", "", &list)
+		if len(list) == 1 && list[0]["state"] == "aborted" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("reviews = %v, want one aborted", list)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Nothing is left in progress.
+	again := c.call("tools/call", map[string]any{"name": "wait_for_review"})
+	if !again.Result.IsError || !strings.Contains(again.Result.Content[0].Text, "No code review in progress") {
+		t.Errorf("wait_for_review after the abort = %+v, want no review in progress", again)
+	}
+}
+
+func mustReadLine(t *testing.T, c *rpc) string {
+	t.Helper()
+	line, err := c.out.ReadString('\n')
+	if err != nil {
+		t.Fatalf("reading the server's answer: %v", err)
+	}
+	return line
 }
