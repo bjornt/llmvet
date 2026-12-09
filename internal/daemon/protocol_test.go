@@ -896,29 +896,24 @@ func TestStackChangedPipeline(t *testing.T) {
 	})
 	var vd map[string]any
 	h := c.h
-	original := src.diffs[review.View{Kind: review.ViewStaged}]
-	// While the client is connected, every view request asks the client
-	// for the diff, so each of these goes through the fake client.
+	// Only the first request reaches the client; the view is cached
+	// until it reports a change.
 	c.ask(func() { h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd) })
 	etag := vd["etag"].(string)
 	var rec *httptest.ResponseRecorder
-	c.ask(func() {
-		rec = h.RequestWith("GET", "/api/reviews/"+c.id+"/view?v=staged", "", map[string]string{"Cookie": h.Cookie(), "If-None-Match": etag}, nil)
-	})
+	rec = h.RequestWith("GET", "/api/reviews/"+c.id+"/view?v=staged", "", map[string]string{"Cookie": h.Cookie(), "If-None-Match": etag}, nil)
 	if rec.Code != 304 {
 		t.Errorf("view with the current ETag: %d, want 304", rec.Code)
 	}
-	// Without any event, a change the fingerprint doesn't notice shows as
-	// soon as the view is asked for again while the client is connected.
+	// A diff the client would answer now is not asked for before it
+	// reports the change.
 	edited := textDiff(review.View{Kind: review.ViewStaged}, "a.txt", []diff.Line{{Type: "insert", New: new(1), Content: "edited"}})
 	edited.ETag = `"edited"`
 	src.diffs[review.View{Kind: review.ViewStaged}] = edited
-	c.ask(func() { h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd) })
-	if vd["etag"] != `"edited"` {
-		t.Errorf("view after an unreported change = %v, want the new diff", vd["etag"])
+	h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd)
+	if vd["etag"] != etag {
+		t.Errorf("view without a reported change = %v, want the cached %s", vd["etag"], etag)
 	}
-	src.diffs[review.View{Kind: review.ViewStaged}] = original
-	c.ask(func() { h.API("GET", "/api/reviews/"+c.id+"/view?v=staged", "", &vd) })
 	fp := strings.Repeat("f", 64)
 	c.h.SocketRequest(c.h.Client, "POST", "/v1/reviews/"+c.id+"/poll", c.key, `{"events":[{"type":"stack_changed","fingerprint":"`+fp+`"}]}`, nil)
 	var s map[string]any
@@ -953,5 +948,32 @@ func TestStackChangedPipeline(t *testing.T) {
 	h.API("GET", "/api/reviews/"+c.id, "", &s)
 	if s["stack_version"] != float64(2) {
 		t.Errorf("stack_version = %v after a refetch, want 2", s["stack_version"])
+	}
+}
+
+// TestPollWithDataAnswersAtOnce: a poll whose body carried an event or
+// answers is answered at once, though nothing is to deliver; the client
+// doesn't cut such a poll off, so a long one would hold the next event
+// back for a whole poll wait.
+func TestPollWithDataAnswersAtOnce(t *testing.T) {
+	h := llmvettest.Start(t, llmvettest.Options{PollWait: 5 * time.Second, DisconnectAfter: 5 * time.Second})
+	defer h.Stop()
+	reg := register(t, h, h.Client, "main..")
+	fp := strings.Repeat("b", 64)
+	for _, body := range []string{
+		`{"responses":[],"events":[{"type":"stack_changed","fingerprint":"` + fp + `"}]}`,
+		`{"responses":[{"id":999,"error":{"code":"not_found","message":"gone"}}],"events":[]}`,
+	} {
+		start := time.Now()
+		var out daemon.PollResult
+		h.SocketRequest(h.Client, "POST", "/v1/reviews/"+reg.ReviewID+"/poll", reg.ClientKey, body, &out)
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Errorf("a poll carrying data answered after %s, want at once", elapsed)
+		}
+	}
+	var s map[string]any
+	h.API("GET", "/api/reviews/"+reg.ReviewID, "", &s)
+	if s["fingerprint"] != fp {
+		t.Errorf("fingerprint = %v, want the event's", s["fingerprint"])
 	}
 }

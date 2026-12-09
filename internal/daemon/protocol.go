@@ -222,7 +222,10 @@ func (d *Daemon) handlePoll(w http.ResponseWriter, r *http.Request, ln net.Liste
 	}
 	d.deliverLocked(rv, &body)
 	reqs, dec := rv.takeDeliverable()
-	if len(reqs) == 0 && dec == nil && !body.Ack {
+	// A poll that carried answers or an event is answered at once, like
+	// one that acknowledges a decision: the client won't cut it off to
+	// make room for the next event, so it would wait a whole poll.
+	if len(reqs) == 0 && dec == nil && !body.Ack && len(body.Responses) == 0 && len(body.Events) == 0 {
 		ch := rv.addWaiter()
 		d.mu.Unlock()
 		select {
