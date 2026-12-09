@@ -1800,9 +1800,12 @@ Everything in section 8 except what phase 4 lists.
   styles, `transform.ts` (moved to `lib/diff.ts`).
 - **Acceptance**:
   - Vitest for `selection.ts`, `invisibles.ts`, `route.ts`.
-  - On `--demo`, in both themes, each UX.md §12 deliverable except the
-    other-view comment parts matches its prototype; checked in a browser
-    with screenshots.
+  - On `--demo`, in both themes, each UX.md §12 deliverable matches its
+    prototype, except the parts phase 4 builds: other-view comments (inline
+    and at the file header) and their toggle, "N in other views", the
+    comment rail, files collapsed as viewed and the viewed counter, context
+    expansion and word-level highlights. Checked in a browser with
+    screenshots.
   - A real review of a repository with a range, staged, unstaged and
     untracked changes: select a commit, a run, staged, unstaged; comment
     in each; the prompt preview equals stdout.
