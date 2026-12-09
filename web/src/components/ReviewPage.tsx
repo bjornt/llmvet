@@ -85,10 +85,11 @@ export default function ReviewPage({ id, navigate }: Props) {
     [id, commentsVersion],
   );
 
-  // The prompt preview follows the comments and the decision it previews,
-  // after the reviewer has stopped typing changes.
+  // The prompt preview follows the comments, the stack (its scope line
+  // names the HEAD) and the decision it previews, after the reviewer has
+  // stopped typing changes.
   useEffect(() => {
-    if (commentsVersion === undefined) return;
+    if (commentsVersion === undefined || stackVersion === undefined) return;
     let live = true;
     const timer = setTimeout(() => {
       api
@@ -109,7 +110,7 @@ export default function ReviewPage({ id, navigate }: Props) {
       live = false;
       clearTimeout(timer);
     };
-  }, [id, previewKind, commentsVersion]);
+  }, [id, previewKind, commentsVersion, stackVersion]);
 
   const saveComment = async (target: ComposerTarget, body: string): Promise<boolean> => {
     if (!diff) return false;

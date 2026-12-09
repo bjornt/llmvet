@@ -1702,7 +1702,13 @@ After a review of phase 2:
 - The ported UI fetches the stack again when the summary's fingerprint
   changes, not only when `stack_version` does: the version only moves
   once the stack is fetched, so a new commit stayed invisible until a
-  reload. A view is loaded again on the same change.
+  reload. A view is loaded again on the same change, and the prompt
+  preview when `stack_version` moves: its scope line names the stack's
+  HEAD.
+- An answer that was on its way when the client reported a change
+  answers its caller but isn't kept in the diff cache, as with the stack
+  (`stackGen`): the client may have computed it before the change and
+  sent it in the poll that carries the event.
 - The client sends `stack_changed` once per change (and once at the
   start, with the first fingerprint), not on every check, and honours
   `FingerprintEvery`.
