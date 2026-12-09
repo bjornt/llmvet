@@ -164,8 +164,8 @@ stateDiagram-v2
 - The daemon caches: commit metadata by SHA, diffs of commit views by view
   and options (both immutable), and blobs by object id (content-addressed,
   so also immutable). Uncommitted views are cached until the client
-  reports a change; with the client away, the cached ones serve and are
-  marked stale. Reviews, comments, and the blobs comments are anchored
+  reports a change of the repository's content; with the client away,
+  the cached ones serve and are marked stale. Reviews, comments, and the blobs comments are anchored
   to are persisted under `$XDG_STATE_HOME/llmvet/`, so a daemon restart loses nothing a
   comment needs.
 
@@ -1648,10 +1648,13 @@ commits and ranges can be reviewed.
   when the browser isn't logged in.
 - Reattaching is `POST /v1/reviews/{id}/attach`; an aborted review answers
   with `decision` `discard`, and the client exits 130.
-- The daemon keeps a review's uncommitted views cached until the
-  client's `stack_changed` event drops them; the next request asks the
+- The daemon keeps a review's uncommitted views cached until a
+  `stack_changed` event reports a change of content: one whose
+  fingerprint differs from the last event's. The next request asks the
   client again and answers `If-None-Match` with 304 or the new ETag. The
-  client also sends the event when signature checks finish, and the
+  client also sends the event when signature checks finish, with the
+  same fingerprint; that one marks the stack dirty, so the next request
+  fetches the checked signatures, and leaves the views alone. The
   summary carries `stack_version`, which changes whenever the daemon
   holds a new stack.
 - `anchor_text` is the commented lines as the shown diff gives them, not
@@ -1705,10 +1708,22 @@ After a review of phase 2:
   reload. A view is loaded again on the same change, and the prompt
   preview when `stack_version` moves: its scope line names the stack's
   HEAD.
-- An answer that was on its way when the client reported a change
-  answers its caller but isn't kept in the diff cache, as with the stack
-  (`stackGen`): the client may have computed it before the change and
-  sent it in the poll that carries the event.
+- An answer for an uncommitted view that was on its way when the
+  client reported a change of content answers its caller but isn't kept
+  in the diff cache, as with the stack: the client may have computed it
+  before the change and sent it in the poll that carries the event. A
+  commits view's answer is always kept: the view can't change.
+- Every reported change has two generations on the review. `stackGen`
+  is bumped by every `stack_changed` event and guards the stack; the
+  view generation is bumped only by an event whose fingerprint differs
+  from the last event's and guards the uncommitted views, which it
+  empties. The review keeps the last event's fingerprint (persisted;
+  a record from before it has none and takes its first event as a
+  change). The held stack's fingerprint isn't used for the comparison:
+  fetching a stack overwrites it, so an event for a commit would match
+  it. The first version had one generation, and the forced event that
+  ends a signature check dropped the view the UI had fetched alongside
+  the stack: the first comment on a new commit got 409 `view changed`.
 - The client sends `stack_changed` once per change (and once at the
   start, with the first fingerprint), not on every check, and honours
   `FingerprintEvery`.
@@ -1749,18 +1764,6 @@ After a review of phase 2:
   them installs is aborted too.
 
 Known issues, left for a later release:
-- **The first comment after a commit can fail with "view changed"
-  (409).** Fetching the new stack starts the client's signature check;
-  when it finishes, the client sends a forced `stack_changed` with an
-  unchanged fingerprint, which bumps `stackGen`. A view fetched
-  alongside the stack, as the ported UI does, is then answered but not
-  cached (`RemoteSource.Diff`), so a comment on it finds no diff for its
-  ETag. Seen 4 times in 6 commits against a real client. The UI
-  recovers: it keeps the composer's text and loads the view again, and
-  saving again works. Fix: a commits view never changes, so cache it
-  whatever `stackGen` says; and an event whose fingerprint equals the
-  held one (signatures only) should mark the stack dirty without
-  dropping uncommitted views or making in-flight answers uncacheable.
 - **MCP tool calls are serialised for their whole duration.** A
   `start_review` sent while `wait_for_review` blocks waits until the
   review ends; only `notifications/cancelled` for the wait releases it.
