@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +22,24 @@ import (
 type rpc struct {
 	in  io.WriteCloser
 	out *bufio.Reader
+}
+
+// send writes one request or notification with the given id; id nil
+// sends a notification.
+func (c *rpc) send(method string, id any, params any) {
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	c.in.Write(append(b, '\n'))
+}
+
+// readAnswer reads the next answer, failing instead of hanging.
+func (c *rpc) readAnswer(t *testing.T) (reply, error) {
+	t.Helper()
+	line, err := mustReadLine(t, c)
+	var r reply
+	if err != nil {
+		return r, err
+	}
+	return r, json.Unmarshal([]byte(line), &r)
 }
 
 type reply struct {
@@ -179,16 +199,14 @@ func TestCancelledWaitAbortsReview(t *testing.T) {
 		t.Fatalf("start_review = %+v", start)
 	}
 	// The wait is sent without reading its answer; then it is cancelled.
-	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": map[string]any{"name": "wait_for_review"}})
-	c.in.Write(append(b, '\n'))
-	b, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": 7}})
-	c.in.Write(append(b, '\n'))
+	c.send("tools/call", 7, map[string]any{"name": "wait_for_review"})
+	c.send("notifications/cancelled", nil, map[string]any{"requestId": 7})
 	var r reply
-	if err := json.Unmarshal([]byte(mustReadLine(t, c)), &r); err != nil || r.Error != nil {
+	if line, err := mustReadLine(t, c); err != nil || json.Unmarshal([]byte(line), &r) != nil || r.Error != nil {
 		t.Fatalf("wait_for_review = %+v (%v), want an answer", r, err)
 	}
-	if text := r.Result.Content[0].Text; !strings.Contains(text, "discarded") {
-		t.Errorf("wait_for_review after a cancel = %q, want the discarded answer", text)
+	if len(r.Result.Content) == 0 || !strings.Contains(r.Result.Content[0].Text, "discarded") {
+		t.Errorf("wait_for_review after a cancel = %q, want the discarded answer", r.Result.Content[0].Text)
 	}
 	var list []map[string]any
 	deadline := time.Now().Add(5 * time.Second)
@@ -209,11 +227,172 @@ func TestCancelledWaitAbortsReview(t *testing.T) {
 	}
 }
 
-func mustReadLine(t *testing.T, c *rpc) string {
+// mustReadLine reads the next line of the server's output, failing after
+// a few seconds rather than hanging.
+func mustReadLine(t *testing.T, c *rpc) (string, error) {
 	t.Helper()
-	line, err := c.out.ReadString('\n')
-	if err != nil {
-		t.Fatalf("reading the server's answer: %v", err)
+	type read struct {
+		line string
+		err  error
 	}
-	return line
+	ch := make(chan read, 1)
+	go func() {
+		line, err := c.out.ReadString('\n')
+		ch <- read{line, err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return "", r.err
+		}
+		return r.line, nil
+	case <-time.After(10 * time.Second):
+		return "", errors.New("the server answered nothing for 10 s")
+	}
+}
+
+// reviewStates lists each review's state.
+func reviewStates(t *testing.T, h *llmvettest.Harness) []string {
+	t.Helper()
+	var list []map[string]any
+	h.API("GET", "/api/reviews", "", &list)
+	var states []string
+	for _, r := range list {
+		states = append(states, r["state"].(string))
+	}
+	return states
+}
+
+// waitUntil polls cond for a few seconds and fails if it never holds.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never happened", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestParallelWaitsBothAnswer: a second wait_for_review while the first
+// blocks is answered once the first ends, not left hanging.
+func TestParallelWaitsBothAnswer(t *testing.T) {
+	h := llmvettest.Start(t, llmvettest.Options{})
+	defer h.Stop()
+	c := startServer(t, h)
+	c.notify("notifications/initialized")
+	if r := c.call("tools/call", map[string]any{"name": "start_review"}); r.Error != nil || r.Result.IsError {
+		t.Fatalf("start_review = %+v", r)
+	}
+	c.send("tools/call", 7, map[string]any{"name": "wait_for_review"})
+	time.Sleep(100 * time.Millisecond)
+	c.send("tools/call", 8, map[string]any{"name": "wait_for_review"})
+	waitUntil(t, "the review's registration", func() bool { return len(reviewStates(t, h)) == 1 })
+	var list []map[string]any
+	h.API("GET", "/api/reviews", "", &list)
+	h.API("POST", "/api/reviews/"+list[0]["id"].(string)+"/comments", `{"body":"One note."}`, nil)
+	h.API("POST", "/api/reviews/"+list[0]["id"].(string)+"/finish", `{"decision":"submit"}`, nil)
+	for _, want := range []string{"One note.", "No code review in progress"} {
+		r, err := c.readAnswer(t)
+		if err != nil || r.Error != nil || len(r.Result.Content) == 0 {
+			t.Fatalf("wait_for_review's answer = %+v (%v)", r, err)
+		}
+		if text := r.Result.Content[0].Text; !strings.Contains(text, want) {
+			t.Errorf("an answer = %q, want it to contain %q", text, want)
+		}
+	}
+}
+
+// TestParallelStartsLeaveOneOpen: two start_review calls in flight
+// together leave exactly one open review; the other is aborted.
+func TestParallelStartsLeaveOneOpen(t *testing.T) {
+	h := llmvettest.Start(t, llmvettest.Options{})
+	defer h.Stop()
+	c := startServer(t, h)
+	c.notify("notifications/initialized")
+	c.send("tools/call", 5, map[string]any{"name": "start_review"})
+	c.send("tools/call", 6, map[string]any{"name": "start_review"})
+	for range 2 {
+		if r, err := c.readAnswer(t); err != nil || r.Error != nil || r.Result.IsError {
+			t.Fatalf("start_review's answer = %+v (%v)", r, err)
+		}
+	}
+	waitUntil(t, "the reviews settling", func() bool {
+		open := 0
+		for _, st := range reviewStates(t, h) {
+			if st == "open" {
+				open++
+			}
+		}
+		return open == 1
+	})
+	if got := reviewStates(t, h); len(got) != 2 {
+		t.Errorf("reviews = %v, want two: one open and one aborted", got)
+	}
+}
+
+// TestEndOfInputDuringStartLeavesNothingOpen: stdin closes while
+// start_review is still registering its review; once Run returns, no
+// review is left open. A socket that answers late holds the registration
+// up.
+func TestEndOfInputDuringStartLeavesNothingOpen(t *testing.T) {
+	h := llmvettest.Start(t, llmvettest.Options{})
+	defer h.Stop()
+	slow := filepath.Join(t.TempDir(), "slow.sock")
+	ln, err := net.Listen("unix", slow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			daemon, err := net.Dial("unix", h.Client)
+			if err != nil {
+				client.Close()
+				continue
+			}
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				go io.Copy(daemon, client)
+				io.Copy(client, daemon)
+				daemon.Close()
+			}()
+		}
+	}()
+
+	r := gittest.New(t)
+	r.Write("a.txt", "a\n")
+	r.Commit("base", "a.txt")
+	t.Chdir(r.Dir)
+	t.Setenv("LLMVET_SERVER", "unix:"+slow)
+	stdinR, stdinW, _ := os.Pipe()
+	stdoutR, stdoutW, _ := os.Pipe()
+	oldIn, oldOut := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = stdinR, stdoutW
+	t.Cleanup(func() { os.Stdin, os.Stdout = oldIn, oldOut })
+	done := make(chan struct{})
+	go func() { _ = mcp.Run(context.Background(), "test"); close(done) }()
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "start_review"}})
+	stdinW.Write(append(b, '\n'))
+	time.Sleep(50 * time.Millisecond)
+	stdinW.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run didn't return after stdin closed")
+	}
+	waitUntil(t, "the late registration", func() bool { return len(reviewStates(t, h)) == 1 })
+	for _, st := range reviewStates(t, h) {
+		if st == "open" {
+			t.Errorf("the review registered after stdin closed is %s; want aborted", st)
+		}
+	}
+	stdoutW.Close()
+	stdinR.Close()
+	stdoutR.Close()
 }

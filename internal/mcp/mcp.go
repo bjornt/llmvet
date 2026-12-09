@@ -45,6 +45,11 @@ type mcpServer struct {
 	pending *pendingReview
 	// calls holds the cancel of each tool call in flight, by request id.
 	calls map[string]context.CancelFunc
+	// tools is held through a tool call's body, so two calls never share
+	// the pending review; calls is the set of calls in flight, which
+	// run's end waits for.
+	tools   sync.Mutex
+	callsWG sync.WaitGroup
 }
 
 // pendingReview is the review started by start_review and awaited by
@@ -161,11 +166,16 @@ func (s *mcpServer) run(ctx context.Context) error {
 	}
 
 	// Input's end: a call still in flight is cancelled, which aborts its
-	// review rather than leaving it waiting for the reviewer.
+	// review rather than leaving it waiting for the reviewer. The calls
+	// are waited for, so one that installs a review after that is caught
+	// too.
 	s.mu.Lock()
 	for _, cancel := range s.calls {
 		cancel()
 	}
+	s.mu.Unlock()
+	s.callsWG.Wait()
+	s.mu.Lock()
 	if s.pending != nil {
 		s.pending.session.Abort()
 	}
@@ -228,13 +238,17 @@ func (s *mcpServer) handle(ctx context.Context, req *jsonrpcRequest) error {
 		s.mu.Lock()
 		s.calls[id] = cancel
 		s.mu.Unlock()
+		s.callsWG.Add(1)
 		go func() {
 			defer func() {
 				cancel()
 				s.mu.Lock()
 				delete(s.calls, id)
 				s.mu.Unlock()
+				s.callsWG.Done()
 			}()
+			s.tools.Lock()
+			defer s.tools.Unlock()
 			var result toolCallResult
 			if params.Name == "start_review" {
 				// The review outlives this call: it runs on the
