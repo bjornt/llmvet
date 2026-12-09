@@ -1648,12 +1648,12 @@ commits and ranges can be reviewed.
   when the browser isn't logged in.
 - Reattaching is `POST /v1/reviews/{id}/attach`; an aborted review answers
   with `decision` `discard`, and the client exits 130.
-- While the client is connected, every request for an uncommitted view
-  keeps its cached uncommitted views until the `stack_changed` event
-  drops them, then asks the client again and answers `If-None-Match`
-  with 304 or the new ETag. The client also
-  sends the event when signature checks finish, and the summary carries
-  `stack_version`, which changes whenever the daemon holds a new stack.
+- The daemon keeps a review's uncommitted views cached until the
+  client's `stack_changed` event drops them; the next request asks the
+  client again and answers `If-None-Match` with 304 or the new ETag. The
+  client also sends the event when signature checks finish, and the
+  summary carries `stack_version`, which changes whenever the daemon
+  holds a new stack.
 - `anchor_text` is the commented lines as the shown diff gives them, not
   read from the blob; the blob is still pinned with the review for 5.4.
 - A comment's JSON also carries `etag` (the diff it was made on),
@@ -1747,6 +1747,30 @@ After a review of phase 2:
   `start_review` calls leave one open review. At the end of stdin the
   calls in flight are cancelled and waited for, so a review one of
   them installs is aborted too.
+
+Known issues, left for a later release:
+- **The first comment after a commit can fail with "view changed"
+  (409).** Fetching the new stack starts the client's signature check;
+  when it finishes, the client sends a forced `stack_changed` with an
+  unchanged fingerprint, which bumps `stackGen`. A view fetched
+  alongside the stack, as the ported UI does, is then answered but not
+  cached (`RemoteSource.Diff`), so a comment on it finds no diff for its
+  ETag. Seen 4 times in 6 commits against a real client. The UI
+  recovers: it keeps the composer's text and loads the view again, and
+  saving again works. Fix: a commits view never changes, so cache it
+  whatever `stackGen` says; and an event whose fingerprint equals the
+  held one (signatures only) should mark the stack dirty without
+  dropping uncommitted views or making in-flight answers uncacheable.
+- **MCP tool calls are serialised for their whole duration.** A
+  `start_review` sent while `wait_for_review` blocks waits until the
+  review ends; only `notifications/cancelled` for the wait releases it.
+  A call cancelled while it waits for its turn still runs once it gets
+  it: a cancelled `start_review` still starts a review.
+- **The fingerprint uses size and modification time** for the working
+  tree, as Git's index does: an edit that keeps a file's size within the
+  filesystem's timestamp granularity goes unnoticed until the next
+  change. With nanosecond timestamps (ext4, btrfs, xfs) this doesn't
+  happen in practice.
 
 ### 9.5 Phase 3: the new UI (release 0.6.0)
 
