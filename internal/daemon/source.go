@@ -123,6 +123,9 @@ func (s *RemoteSource) Diff(ctx context.Context, v review.View, opts review.Diff
 		d.mu.Unlock()
 		return vd, nil
 	}
+	d.mu.Lock()
+	gen := r.stackGen
+	d.mu.Unlock()
 	var res DiffResult
 	if err := d.ask(ctx, r, "diff", diffArgs{View: v.String(), Context: opts.Context, Whitespace: opts.Whitespace}, &res); err != nil {
 		return nil, err
@@ -131,7 +134,15 @@ func (s *RemoteSource) Diff(ctx context.Context, v review.View, opts review.Diff
 	if err := validateDiff(vd, r.HashLen, v); err != nil {
 		return nil, &WireError{Code: "invalid_response", Message: err.Error()}
 	}
-	c.putDiff(key, vd)
+	// The answer is the caller's. It is kept only if the client reported
+	// no change while it was on its way: the client may have computed it
+	// before the change and sent it in the poll that carries the event,
+	// and keeping it would serve it as current until the next change.
+	d.mu.Lock()
+	if r.stackGen == gen {
+		c.putDiff(key, vd)
+	}
+	d.mu.Unlock()
 	return cloneViewDiff(vd), nil
 }
 

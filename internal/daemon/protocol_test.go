@@ -977,3 +977,52 @@ func TestPollWithDataAnswersAtOnce(t *testing.T) {
 		t.Errorf("fingerprint = %v, want the event's", s["fingerprint"])
 	}
 }
+
+// TestAnswerBeforeChangeIsNotCached: a diff the client computed before a
+// change and sent in the same poll as the event for it answers its caller
+// but isn't kept in the cache, which the event emptied.
+func TestAnswerBeforeChangeIsNotCached(t *testing.T) {
+	c, src := newFake(t)
+	r := mustReview(t, c)
+	v := review.View{Kind: review.ViewStaged}
+	opts := review.DiffOptions{Context: 3}
+	old := src.diffs[v].ETag
+	type answer struct {
+		vd  *review.ViewDiff
+		err error
+	}
+	first := make(chan answer, 1)
+	go func() {
+		vd, err := c.h.Daemon().Source(r).Diff(context.Background(), v, opts)
+		first <- answer{vd, err}
+	}()
+	// The daemon asks for the view; the fake client answers with the old
+	// diff and reports a change in the same poll.
+	var res daemon.PollResult
+	for range 100 {
+		if res = c.poll("[]", ""); len(res.Requests) > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(res.Requests) != 1 {
+		t.Fatalf("requests = %+v, want the view's", res.Requests)
+	}
+	answers := c.serve(res)
+	c.poll(answers, `[{"type":"stack_changed","fingerprint":"`+strings.Repeat("c", 64)+`"}]`)
+	a := <-first
+	if a.err != nil || a.vd == nil || a.vd.ETag != old {
+		t.Fatalf("the first answer = %+v (%v), want the diff the client sent", a.vd, a.err)
+	}
+	// The client's diff changes with its repository.
+	changed := textDiff(v, "a.txt", []diff.Line{{Type: "insert", New: new(1), Content: "after the edit"}})
+	changed.ETag = `"after"`
+	src.diffs[v] = changed
+	var second *review.ViewDiff
+	c.ask(func() {
+		second, _ = c.h.Daemon().Source(r).Diff(context.Background(), v, opts)
+	})
+	if second == nil || second.ETag != `"after"` {
+		t.Errorf("the view after the change = %v, want the client asked again and the new diff served", second)
+	}
+}
