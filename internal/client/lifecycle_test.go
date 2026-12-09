@@ -399,3 +399,85 @@ func (b *syncBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.b.String()
 }
+
+// TestCommentOnNewCommitRightAfterFetch: the view of a commit just made
+// is fetched as the stack is, which starts the client's signature check;
+// when the check ends, the client reports a stack change with the same
+// fingerprint. A comment made on that view right after is accepted.
+// Reproduced 4 times in 6 commits before the fix.
+func TestCommentOnNewCommitRightAfterFetch(t *testing.T) {
+	r := scratch(t)
+	t.Chdir(r.Dir)
+	h := llmvettest.Start(t, llmvettest.Options{})
+	defer h.Stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, ch := startReview(t, h, client.Options{}, ctx)
+	for i := range 4 {
+		var stack map[string]any
+		h.API("GET", "/api/reviews/"+id+"/stack", "", &stack)
+		before := summary(t, h, id)["fingerprint"].(string)
+		name := fmt.Sprintf("late%d.txt", i)
+		r.Write(name, "late\n")
+		r.Commit("Add "+name, name)
+		head := strings.TrimSpace(r.Git("rev-parse", "HEAD"))
+		waitFingerprint(t, h, id, before, 2*time.Second)
+
+		// The stack and the new commit's view are fetched together, as
+		// the UI does.
+		var vd map[string]any
+		fetched := make(chan struct{}, 2)
+		go func() { h.API("GET", "/api/reviews/"+id+"/stack", "", &stack); fetched <- struct{}{} }()
+		go func() { h.API("GET", "/api/reviews/"+id+"/view?v="+head, "", &vd); fetched <- struct{}{} }()
+		<-fetched
+		<-fetched
+		etag, _ := vd["etag"].(string)
+		if etag == "" {
+			t.Fatalf("round %d: the commit's view: %v", i, vd)
+		}
+
+		// The signature check ends with a stack_changed for the same
+		// fingerprint: the daemon fetches the stack again when asked, and
+		// the commit's signature is no longer pending.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			h.API("GET", "/api/reviews/"+id+"/stack", "", &stack)
+			if status := commitSignature(t, stack, head); status != "pending" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("round %d: the signature check's stack_changed never came: %v", i, stack["commits"])
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		// A comment on the view fetched before that event.
+		body := fmt.Sprintf(`{"view":%q,"etag":%q,"path":%q,"side":"new","start_line":1,"end_line":1,"body":"Note %d."}`, head, etag, name, i)
+		var out map[string]any
+		if rec := h.API("POST", "/api/reviews/"+id+"/comments", body, &out); rec.Code != 201 {
+			t.Fatalf("round %d: comment on %s with the fetched view's ETag: %d %s", i, name[:len(name)-4], rec.Code, rec.Body)
+		}
+	}
+	select {
+	case o := <-ch:
+		t.Fatalf("the client ended early with %d: %q", o.code, o.stderr)
+	default:
+	}
+	cancel()
+}
+
+// commitSignature is the signature status of the commit sha in a stack
+// answer, "" when it isn't listed.
+func commitSignature(t *testing.T, stack map[string]any, sha string) string {
+	t.Helper()
+	commits, _ := stack["commits"].([]any)
+	for _, c := range commits {
+		m, _ := c.(map[string]any)
+		if m["sha"] == sha {
+			sig, _ := m["signature"].(map[string]any)
+			status, _ := sig["status"].(string)
+			return status
+		}
+	}
+	return ""
+}

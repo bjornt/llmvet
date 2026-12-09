@@ -124,7 +124,11 @@ func (s *RemoteSource) Diff(ctx context.Context, v review.View, opts review.Diff
 		return vd, nil
 	}
 	d.mu.Lock()
-	gen := r.stackGen
+	// A commits view can't change: its answer is kept whatever was
+	// reported meanwhile. For a view that can, the guard is the one
+	// that a change of content bumps.
+	gen := r.viewGen
+	commits := v.Kind == review.ViewCommits
 	d.mu.Unlock()
 	var res DiffResult
 	if err := d.ask(ctx, r, "diff", diffArgs{View: v.String(), Context: opts.Context, Whitespace: opts.Whitespace}, &res); err != nil {
@@ -139,7 +143,7 @@ func (s *RemoteSource) Diff(ctx context.Context, v review.View, opts review.Diff
 	// before the change and sent it in the poll that carries the event,
 	// and keeping it would serve it as current until the next change.
 	d.mu.Lock()
-	if r.stackGen == gen {
+	if commits || r.viewGen == gen {
 		c.putDiff(key, vd)
 	}
 	d.mu.Unlock()

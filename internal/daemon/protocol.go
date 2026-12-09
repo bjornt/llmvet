@@ -353,15 +353,32 @@ func (d *Daemon) deliverLocked(rv *Review, body *pollBody) {
 	}
 	for i := range body.Events {
 		if ev := &body.Events[i]; ev.Type == "stack_changed" {
-			rv.Fingerprint = cut(ev.Fingerprint, 128)
+			// The event reports a change of the repository's content
+			// when its fingerprint differs from the last event's.
+			// Not from the review's held fingerprint: the fetched
+			// stack overwrites that, so the event for a commit would
+			// match it. A record from before this field was kept
+			// has none: its first event is taken to report a change.
+			changed := rv.eventFingerprint == "" || ev.Fingerprint != rv.eventFingerprint
+			rv.eventFingerprint = cut(ev.Fingerprint, 128)
+			rv.Fingerprint = rv.eventFingerprint
+			// Every event makes the stack dirty, so the checked
+			// signatures are fetched; only a change of content drops
+			// the views that can change.
 			rv.stackDirty = true
 			rv.stackGen++
-			rv.src.invalidateUncommitted()
+			if changed {
+				rv.viewGen++
+				rv.src.invalidateUncommitted()
+			}
 			rv.bump()
 			d.persist(rv)
-			// The change may have made comments outdated or current
-			// again: work it out and store it, off the poll's way.
-			go d.refreshOutdated(context.Background(), d.Source(rv), rv, nil)
+			if changed {
+				// The change may have made comments outdated or
+				// current again: work it out and store it, off the
+				// poll's way.
+				go d.refreshOutdated(context.Background(), d.Source(rv), rv, nil)
+			}
 		}
 	}
 	if body.Ack && rv.Decision != nil && !rv.Delivered {

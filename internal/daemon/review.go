@@ -66,8 +66,12 @@ type Review struct {
 	Fingerprint  string
 	StackVersion int
 	stackDirty   bool
-	stackGen     int // bumped by every reported change
-	Stack        *review.Stack
+	stackGen     int // bumped by every reported change: the stack's guard
+	viewGen      int // bumped by a reported change of content: the uncommitted views' guard
+	// eventFingerprint is the fingerprint of the last stack_changed event
+	// the daemon got; "" until the first one.
+	eventFingerprint string
+	Stack            *review.Stack
 
 	Comments        []*Comment
 	CommentsVersion int
@@ -155,29 +159,30 @@ func (r *Review) scopeInfo() ScopeInfo {
 // record is a review as persisted: what a restart needs and nothing that
 // is rederived (caches, liveness).
 type record struct {
-	ID              string        `json:"id"`
-	Title           string        `json:"title,omitempty"`
-	CredentialID    string        `json:"credential_id"`
-	CredentialName  string        `json:"credential_name"`
-	Trusted         bool          `json:"trusted"`
-	ClientVersion   string        `json:"client_version"`
-	HostLabel       string        `json:"host_label"`
-	Repo            RepoInfo      `json:"repo"`
-	Scope           review.Scope  `json:"scope"`
-	HashLen         int           `json:"hash_len"`
-	State           string        `json:"state"`
-	Decision        *Decision     `json:"decision,omitempty"`
-	Delivered       bool          `json:"delivered,omitempty"`
-	Created         time.Time     `json:"created"`
-	Updated         time.Time     `json:"updated"`
-	Finished        time.Time     `json:"finished,omitzero"`
-	Fingerprint     string        `json:"fingerprint"`
-	StackVersion    int           `json:"stack_version"`
-	Stack           *review.Stack `json:"stack,omitempty"`
-	Comments        []*Comment    `json:"comments"`
-	CommentsVersion int           `json:"comments_version"`
-	KeyHash         string        `json:"key_hash"`
-	Pinned          []string      `json:"pinned,omitempty"`
+	ID               string        `json:"id"`
+	Title            string        `json:"title,omitempty"`
+	CredentialID     string        `json:"credential_id"`
+	CredentialName   string        `json:"credential_name"`
+	Trusted          bool          `json:"trusted"`
+	ClientVersion    string        `json:"client_version"`
+	HostLabel        string        `json:"host_label"`
+	Repo             RepoInfo      `json:"repo"`
+	Scope            review.Scope  `json:"scope"`
+	HashLen          int           `json:"hash_len"`
+	State            string        `json:"state"`
+	Decision         *Decision     `json:"decision,omitempty"`
+	Delivered        bool          `json:"delivered,omitempty"`
+	Created          time.Time     `json:"created"`
+	Updated          time.Time     `json:"updated"`
+	Finished         time.Time     `json:"finished,omitzero"`
+	Fingerprint      string        `json:"fingerprint"`
+	EventFingerprint string        `json:"event_fingerprint,omitempty"`
+	StackVersion     int           `json:"stack_version"`
+	Stack            *review.Stack `json:"stack,omitempty"`
+	Comments         []*Comment    `json:"comments"`
+	CommentsVersion  int           `json:"comments_version"`
+	KeyHash          string        `json:"key_hash"`
+	Pinned           []string      `json:"pinned,omitempty"`
 }
 
 func (r *Review) record() record {
@@ -185,7 +190,7 @@ func (r *Review) record() record {
 		ID: r.ID, Title: r.Title, CredentialID: r.CredentialID, CredentialName: r.CredentialName, Trusted: r.Trusted,
 		ClientVersion: r.ClientVersion, HostLabel: r.HostLabel, Repo: r.Repo, Scope: r.Scope, HashLen: r.HashLen,
 		State: r.State, Decision: r.Decision, Delivered: r.Delivered, Created: r.Created, Updated: r.Updated,
-		Finished: r.Finished, Fingerprint: r.Fingerprint, StackVersion: r.StackVersion, Stack: r.Stack,
+		Finished: r.Finished, Fingerprint: r.Fingerprint, EventFingerprint: r.eventFingerprint, StackVersion: r.StackVersion, Stack: r.Stack,
 		Comments: r.Comments, CommentsVersion: r.CommentsVersion, KeyHash: r.keyHash, Pinned: r.src.pinnedIDs(),
 	}
 }
@@ -208,6 +213,7 @@ func (r *Review) fromRecord(rec *record) {
 	r.Updated = rec.Updated
 	r.Finished = rec.Finished
 	r.Fingerprint = rec.Fingerprint
+	r.eventFingerprint = rec.EventFingerprint
 	r.StackVersion = rec.StackVersion
 	r.Stack = rec.Stack
 	r.Comments = rec.Comments
