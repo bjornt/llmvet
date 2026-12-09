@@ -49,9 +49,11 @@ export default function ReviewPage({ id, navigate }: Props) {
         ? Promise.resolve()
         : track(() => api.stack(id), isCurrent, 'stack', setStack),
     0,
-    // The fingerprint changes when the client reports a change: the
-    // stack is fetched again then.
-    [id, stackVersion, summary?.fingerprint],
+    // The stack is fetched again when the client reports a change (the
+    // fingerprint), when the daemon holds a new one (stack_version), and
+    // after every stack_changed event (stack_events): one that only says
+    // the signature checks finished changes neither of the others.
+    [id, stackVersion, summary?.fingerprint, summary?.stack_events],
   );
 
   const view = selectedView ?? defaultView(stack);

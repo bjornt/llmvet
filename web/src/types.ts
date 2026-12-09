@@ -27,6 +27,7 @@ export interface Summary {
   decision_kind?: DecisionKind;
   fingerprint?: string;
   stack_version: number;
+  stack_events: number;
   comments_version: number;
   comments: number;
   created: string;

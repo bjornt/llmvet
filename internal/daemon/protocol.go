@@ -367,6 +367,7 @@ func (d *Daemon) deliverLocked(rv *Review, body *pollBody) {
 			// the views that can change.
 			rv.stackDirty = true
 			rv.stackGen++
+			rv.StackEvents++
 			if changed {
 				rv.viewGen++
 				rv.src.invalidateUncommitted()

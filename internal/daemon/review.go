@@ -65,9 +65,13 @@ type Review struct {
 
 	Fingerprint  string
 	StackVersion int
-	stackDirty   bool
-	stackGen     int // bumped by every reported change: the stack's guard
-	viewGen      int // bumped by a reported change of content: the uncommitted views' guard
+	// StackEvents counts the stack_changed events the daemon has got; the
+	// UI fetches the stack again whenever it moves.
+	StackEvents int
+
+	stackDirty bool
+	stackGen   int // bumped by every reported change: the stack's guard
+	viewGen    int // bumped by a reported change of content: the uncommitted views' guard
 	// eventFingerprint is the fingerprint of the last stack_changed event
 	// the daemon got; "" until the first one.
 	eventFingerprint string
@@ -106,6 +110,7 @@ type Summary struct {
 	DecisionKind      string    `json:"decision_kind,omitempty"`
 	Fingerprint       string    `json:"fingerprint,omitempty"`
 	StackVersion      int       `json:"stack_version"`
+	StackEvents       int       `json:"stack_events"`
 	CommentsVersion   int       `json:"comments_version"`
 	Comments          int       `json:"comments"`
 	Created           time.Time `json:"created"`
@@ -131,7 +136,7 @@ func (d *Daemon) summaryOf(r *Review) Summary {
 		ID: r.ID, URL: r.URL, Title: r.Title, Demo: r.Demo, Repo: r.Repo,
 		HostLabel: r.HostLabel, Credential: r.CredentialName, Trusted: r.Trusted,
 		State: r.State, Created: r.Created, Updated: r.Updated, Finished: r.Finished,
-		Fingerprint: r.Fingerprint, StackVersion: r.StackVersion, CommentsVersion: r.CommentsVersion,
+		Fingerprint: r.Fingerprint, StackVersion: r.StackVersion, StackEvents: r.StackEvents, CommentsVersion: r.CommentsVersion,
 		Comments: len(r.Comments),
 	}
 	s.Scope = r.scopeInfo()
@@ -178,6 +183,7 @@ type record struct {
 	Fingerprint      string        `json:"fingerprint"`
 	EventFingerprint string        `json:"event_fingerprint,omitempty"`
 	StackVersion     int           `json:"stack_version"`
+	StackEvents      int           `json:"stack_events"`
 	Stack            *review.Stack `json:"stack,omitempty"`
 	Comments         []*Comment    `json:"comments"`
 	CommentsVersion  int           `json:"comments_version"`
@@ -190,7 +196,7 @@ func (r *Review) record() record {
 		ID: r.ID, Title: r.Title, CredentialID: r.CredentialID, CredentialName: r.CredentialName, Trusted: r.Trusted,
 		ClientVersion: r.ClientVersion, HostLabel: r.HostLabel, Repo: r.Repo, Scope: r.Scope, HashLen: r.HashLen,
 		State: r.State, Decision: r.Decision, Delivered: r.Delivered, Created: r.Created, Updated: r.Updated,
-		Finished: r.Finished, Fingerprint: r.Fingerprint, EventFingerprint: r.eventFingerprint, StackVersion: r.StackVersion, Stack: r.Stack,
+		Finished: r.Finished, Fingerprint: r.Fingerprint, EventFingerprint: r.eventFingerprint, StackVersion: r.StackVersion, StackEvents: r.StackEvents, Stack: r.Stack,
 		Comments: r.Comments, CommentsVersion: r.CommentsVersion, KeyHash: r.keyHash, Pinned: r.src.pinnedIDs(),
 	}
 }
@@ -214,7 +220,7 @@ func (r *Review) fromRecord(rec *record) {
 	r.Finished = rec.Finished
 	r.Fingerprint = rec.Fingerprint
 	r.eventFingerprint = rec.EventFingerprint
-	r.StackVersion = rec.StackVersion
+	r.StackVersion, r.StackEvents = rec.StackVersion, rec.StackEvents
 	r.Stack = rec.Stack
 	r.Comments = rec.Comments
 	r.CommentsVersion = rec.CommentsVersion

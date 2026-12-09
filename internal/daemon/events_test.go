@@ -11,6 +11,7 @@ import (
 
 	"llmvet/internal/daemon"
 	"llmvet/internal/diff"
+	"llmvet/internal/llmvettest"
 	"llmvet/internal/review"
 )
 
@@ -223,4 +224,36 @@ func stackVersion(t *testing.T, c *fakeClient) int {
 	}
 	t.Fatalf("summary has no stack_version: %v", s)
 	return 0
+}
+
+// TestSummaryCountsStackEvents: every stack_changed event the daemon gets
+// is counted in the summary, a signatures-only one too, so the UI can
+// fetch the stack again; the count survives a restart.
+func TestSummaryCountsStackEvents(t *testing.T) {
+	c, _ := newFake(t)
+	count := func() int {
+		t.Helper()
+		var s map[string]any
+		c.h.API("GET", "/api/reviews/"+c.id, "", &s)
+		n, ok := s["stack_events"].(float64)
+		if !ok {
+			t.Fatalf("the summary has no stack_events: %v", s)
+		}
+		return int(n)
+	}
+	if got := count(); got != 0 {
+		t.Fatalf("stack_events = %d before any event", got)
+	}
+	same := `[{"type":"stack_changed","fingerprint":"` + strings.Repeat("f", 64) + `"}]`
+	c.poll("[]", same)
+	c.poll("[]", same)
+	if got := count(); got != 2 {
+		t.Errorf("stack_events = %d after two events, want 2", got)
+	}
+	opts := llmvettest.Options{PollWait: 20 * time.Millisecond, DisconnectAfter: 300 * time.Millisecond}
+	c.h.Restart(opts)
+	c.h.Login()
+	if got := count(); got != 2 {
+		t.Errorf("stack_events = %d after a restart, want 2", got)
+	}
 }
