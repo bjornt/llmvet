@@ -163,10 +163,10 @@ stateDiagram-v2
   or Ctrl-C in the client.
 - The daemon caches: commit metadata by SHA, diffs of commit views by view
   and options (both immutable), and blobs by object id (content-addressed,
-  so also immutable). An uncommitted view is kept for a client that is
-  away; while the client polls, every request asks it again, since the
-  fingerprint counts lines and doesn't notice every edit. Reviews, comments, and the blobs comments are anchored to are persisted
-  under `$XDG_STATE_HOME/llmvet/`, so a daemon restart loses nothing a
+  so also immutable). Uncommitted views are cached until the client
+  reports a change; with the client away, the cached ones serve and are
+  marked stale. Reviews, comments, and the blobs comments are anchored
+  to are persisted under `$XDG_STATE_HOME/llmvet/`, so a daemon restart loses nothing a
   comment needs.
 
 ### 1.6 Client credentials
@@ -318,8 +318,11 @@ type Signature struct {
 - Commit metadata and stats are cached by SHA in the client as well.
 - Uncommitted stats come from `git diff --numstat -z --cached`,
   `git diff --numstat -z`, and the untracked list, on each request.
-- The **fingerprint** hashes HEAD, the commit SHAs, the base, and the raw
-  output behind the uncommitted stats. The client computes it every 2
+- The **fingerprint** hashes HEAD, the commit SHAs, the base, the raw
+  output behind the uncommitted stats, the blob ids of the staged files
+  (`git diff --cached --raw`), and the kind, size and modification time
+  of each unstaged and untracked path: the line counts alone don't
+  notice an edit that keeps them. The client computes it every 2
   seconds and tells the daemon when it changes (3.2).
 
 History outside the scope (UX.md §3.5) comes in pages, walking
@@ -520,7 +523,10 @@ client prints the URL on stderr, as today's "Open … to review" line.
 
 `POST /v1/reviews/{id}/poll` with `Authorization: Bearer <client_key>`. One
 call delivers the client's answers and events, then waits up to 25 seconds
-for new requests or a decision:
+for new requests or a decision. A call that carried answers or an event,
+or acknowledges a decision, is answered at once: the client doesn't cut
+such a call off, so waiting would hold back the next event for the
+whole wait.
 
 ```json
 {
@@ -1643,9 +1649,9 @@ commits and ranges can be reviewed.
 - Reattaching is `POST /v1/reviews/{id}/attach`; an aborted review answers
   with `decision` `discard`, and the client exits 130.
 - While the client is connected, every request for an uncommitted view
-  asks the client again and answers `If-None-Match` with 304 or the new
-  ETag; the ported UI asks every 2 s. The `stack_changed` event drops the
-  cached uncommitted views, which then serve a client that is away. The client also
+  keeps its cached uncommitted views until the `stack_changed` event
+  drops them, then asks the client again and answers `If-None-Match`
+  with 304 or the new ETag. The client also
   sends the event when signature checks finish, and the summary carries
   `stack_version`, which changes whenever the daemon holds a new stack.
 - `anchor_text` is the commented lines as the shown diff gives them, not
@@ -1687,11 +1693,16 @@ After a review of phase 2:
   review's directory and survives a restart.
 - With the client away, `stack` and `view` answer from the cache with
   `"stale": true` on both (4.2), and `503` only for what was never
-  loaded. The ported UI shows a banner. While the client is connected,
-  an uncommitted view is asked for again on every request: the
-  fingerprint (1.6) counts lines, so an edit that keeps the counts
-  sends no `stack_changed`, and the first implementation served the
-  cached view until one came.
+  loaded. The ported UI shows a banner.
+- The fingerprint (1.6) also hashes the staged blob ids and the
+  working tree's size and modification time. The first one hashed the
+  line counts only, so an in-place edit sent no `stack_changed` and the
+  cached view served on; a round of re-asking on every request was
+  replaced by this.
+- The ported UI fetches the stack again when the summary's fingerprint
+  changes, not only when `stack_version` does: the version only moves
+  once the stack is fetched, so a new commit stayed invisible until a
+  reload. A view is loaded again on the same change.
 - The client sends `stack_changed` once per change (and once at the
   start, with the first fingerprint), not on every check, and honours
   `FingerprintEvery`.
@@ -1725,6 +1736,11 @@ After a review of phase 2:
   names the address from `LLMVET_SERVER`.
 - `llmvet mcp --help` prints the usage; `--help` after the client's
   flags prints it once and exits 0.
+- The MCP server runs tool calls off its read loop but one at a time:
+  a second `wait_for_review` is answered once the first ends, and two
+  `start_review` calls leave one open review. At the end of stdin the
+  calls in flight are cancelled and waited for, so a review one of
+  them installs is aborted too.
 
 ### 9.5 Phase 3: the new UI (release 0.6.0)
 
