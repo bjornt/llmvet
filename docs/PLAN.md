@@ -601,7 +601,7 @@ On the UI listener only (1.3). JSON, `GET` for reads, `POST`/`PATCH`/
 | Method and path | Purpose |
 |---|---|
 | `GET /api/reviews` | The home page: every review with repo, branch, scope, host label, trusted flag, state, comment count, times |
-| `GET /api/reviews/{id}` | One review's header data plus its state, client liveness, current stack fingerprint and `comments_version`; polled every 2 s |
+| `GET /api/reviews/{id}` | One review's header data plus its state, client liveness, current stack fingerprint, `stack_events` and `comments_version`; polled every 2 s |
 | `GET /api/reviews/{id}/stack` | The stack (2.2); fetched when the fingerprint changes |
 | `GET /api/reviews/{id}/history?before=<sha>&limit=<n>` | Older first-parent commits |
 | `GET /api/reviews/{id}/view?v=<view>&context=<n>&whitespace=ignore` | A `ViewDiff`; `If-None-Match` → `304` |
@@ -635,6 +635,7 @@ Every path outside `/api/` and the static assets (`/`, `/r/{id}`,
 ```json
 {
   "fingerprint": "7f3c…",
+  "stack_events": 3,
   "head": "e4f5a6b…",
   "branch": "agent/oauth-refresh",
   "uncommitted": {
@@ -1656,7 +1657,9 @@ commits and ranges can be reviewed.
   same fingerprint; that one marks the stack dirty, so the next request
   fetches the checked signatures, and leaves the views alone. The
   summary carries `stack_version`, which changes whenever the daemon
-  holds a new stack.
+  holds a new stack, and `stack_events`, which counts the events: the
+  UI fetches the stack again when either moves, and when the fingerprint
+  changes.
 - `anchor_text` is the commented lines as the shown diff gives them, not
   read from the blob; the blob is still pinned with the review for 5.4.
 - A comment's JSON also carries `etag` (the diff it was made on),
@@ -1724,6 +1727,12 @@ After a review of phase 2:
   it. The first version had one generation, and the forced event that
   ends a signature check dropped the view the UI had fetched alongside
   the stack: the first comment on a new commit got 409 `view changed`.
+- The summary's `stack_events` counts every `stack_changed` event
+  (persisted). The UI fetches the stack again when it moves: an event
+  that only says the signature checks finished changes neither the
+  fingerprint nor `stack_version`, so the stack the UI held kept the
+  signatures pending. The ported UI doesn't show signatures; the stack
+  it holds now has the checked ones.
 - The client sends `stack_changed` once per change (and once at the
   start, with the first fingerprint), not on every check, and honours
   `FingerprintEvery`.
