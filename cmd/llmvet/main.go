@@ -23,7 +23,7 @@ import (
 )
 
 // Version is the release; the build stamps it with -ldflags.
-var Version = "0.5.0"
+var Version = "0.6.0"
 
 // parseExit turns a flag parser's result into an exit code: help is not an
 // error.
