@@ -114,18 +114,14 @@ func (s *RemoteSource) Diff(ctx context.Context, v review.View, opts review.Diff
 	}
 	c := r.src
 	key := diffKey(v, opts)
-	// A commits view is immutable: once loaded, it is answered from the
-	// cache. An uncommitted view is asked for again while the client is
-	// polling, so an edit shows as soon as the view is asked for; only a
-	// client that is away leaves the cached one to serve, marked stale.
-	d.mu.Lock()
-	away := r.State != StateOpen
-	d.mu.Unlock()
-	if v.Kind == review.ViewCommits || away {
-		if vd := c.diffByView(key); vd != nil {
-			vd.Stale = away
-			return vd, nil
-		}
+	// A cached view serves until the client reports a change; commits
+	// views never change. With the client away it is the last one, and
+	// says so.
+	if vd := c.diffByView(key); vd != nil {
+		d.mu.Lock()
+		vd.Stale = r.State != StateOpen
+		d.mu.Unlock()
+		return vd, nil
 	}
 	var res DiffResult
 	if err := d.ask(ctx, r, "diff", diffArgs{View: v.String(), Context: opts.Context, Whitespace: opts.Whitespace}, &res); err != nil {

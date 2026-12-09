@@ -79,6 +79,91 @@ func summary(t *testing.T, h *llmvettest.Harness, id string) map[string]any {
 	return s
 }
 
+// TestChangeWhileOpen: with the client polling (the daemon's long poll),
+// a commit and then an in-place edit reach the daemon within two
+// fingerprint ticks, the summary signals each, and the stack and the view
+// answer with the change.
+func TestChangeWhileOpen(t *testing.T) {
+	r := scratch(t)
+	t.Chdir(r.Dir)
+	h := llmvettest.Start(t, llmvettest.Options{})
+	defer h.Stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, ch := startReview(t, h, client.Options{}, ctx)
+	tick := 400 * time.Millisecond
+	// The first stack is fetched (the UI asks for it), so the summary
+	// carries a fingerprint and the next stack really is a new one.
+	var stack, vd map[string]any
+	h.API("GET", "/api/reviews/"+id+"/stack", "", &stack)
+	before := summary(t, h, id)["fingerprint"].(string)
+	// A commit view nobody asked for yet is asked for now: its answer
+	// travels in a poll, which must not hold the next event back.
+	feat := strings.TrimSpace(r.Git("rev-parse", "HEAD"))
+	h.API("GET", "/api/reviews/"+id+"/view?v="+feat, "", &vd)
+
+	// A commit while the review is open.
+	r.Write("late.txt", "late\n")
+	r.Commit("Add late", "late.txt")
+	before = waitFingerprint(t, h, id, before, tick)
+
+	// The summary signals it: the stack answers with the new commit.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		h.API("GET", "/api/reviews/"+id+"/stack", "", &stack)
+		if len(stack["commits"].([]any)) == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stack after the commit = %v, want the new commit", stack["commits"])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	h.API("GET", "/api/reviews/"+id+"/view?v=unstaged", "", &vd)
+	if vd["etag"] == "" {
+		t.Fatalf("view before the edit: %v", vd)
+	}
+	etag := vd["etag"].(string)
+
+	// An in-place edit that keeps the line counts.
+	r.Write("work.txt", "WORK\n")
+	waitFingerprint(t, h, id, before, tick)
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		h.API("GET", "/api/reviews/"+id+"/view?v=unstaged", "", &vd)
+		if vd["etag"] != etag {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("view after the edit keeps the ETag %s", etag)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case o := <-ch:
+		t.Fatalf("the client ended early with %d: %q", o.code, o.stderr)
+	default:
+	}
+	cancel()
+}
+
+// waitFingerprint returns the summary's fingerprint once it differs from
+// before, failing if that takes longer than limit.
+func waitFingerprint(t *testing.T, h *llmvettest.Harness, id, before string, limit time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for {
+		fp := summary(t, h, id)["fingerprint"].(string)
+		if fp != before {
+			return fp
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the fingerprint is still %s after %s", before, limit)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // TestDaemonRestartMidReview: comments survive the restart, the client
 // reconnects and receives the decision.
 func TestDaemonRestartMidReview(t *testing.T) {

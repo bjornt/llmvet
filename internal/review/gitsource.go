@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -425,8 +427,26 @@ func (s *GitSource) Stack(ctx context.Context) (*Stack, error) {
 	st.Uncommitted = &Uncommitted{Staged: staged, Unstaged: unstaged}
 	fp.Write(stagedOut)
 	fp.Write(unstagedOut)
+	// The line counts don't notice an edit that keeps them: the index's
+	// blob ids and the working tree's size and modification time do.
+	rawOut, err := s.run(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--raw", "-z", "--full-index", "--cached")
+	if err != nil {
+		return nil, err
+	}
+	fp.Write(rawOut)
 	for _, p := range untracked {
 		fmt.Fprintf(fp, "untracked %s\n", p)
+	}
+	seen := map[string]bool{}
+	for _, group := range [][]string{unstagedPaths, untracked} {
+		for _, p := range group {
+			if !seen[p] {
+				seen[p] = true
+				if err := s.fingerprintWorktree(fp, p); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	st.MoreHistory = s.parentOf(ctx, below) != ""
 	st.Fingerprint = hex.EncodeToString(fp.Sum(nil))
@@ -434,6 +454,31 @@ func (s *GitSource) Stack(ctx context.Context) (*Stack, error) {
 		st.Warnings = append(st.Warnings, WarningGitAttributes)
 	}
 	return st, nil
+}
+
+// fingerprintWorktree writes what the working tree holds at path to fp:
+// the entry's kind and mode, its size and its modification time. A path
+// that is gone by now counts as such.
+func (s *GitSource) fingerprintWorktree(fp io.Writer, path string) error {
+	info, err := s.root.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintf(fp, "gone %s\n", path)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	kind := fileRegular
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		kind = fileSymlink
+	case info.IsDir():
+		kind = fileDir
+	case !info.Mode().IsRegular():
+		kind = fileSpecial
+	}
+	fmt.Fprintf(fp, "work %s %s %d %d %o\n", path, kind, info.Size(), info.ModTime().UnixNano(), info.Mode())
+	return nil
 }
 
 // untracked lists the untracked files Git would offer to add.

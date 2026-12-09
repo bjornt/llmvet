@@ -1338,3 +1338,52 @@ func TestDiff_MixedConflicts(t *testing.T) {
 		}
 	}
 }
+
+// TestFingerprint_NoticesInPlaceEdits: the fingerprint follows a change
+// that the line counts don't, on a staged, an unstaged and an untracked
+// path, and stays put in an unchanged repository.
+func TestFingerprint_NoticesInPlaceEdits(t *testing.T) {
+	r := gittest.New(t)
+	r.Write("tracked.txt", "base\n")
+	r.Commit("base", "tracked.txt")
+	// staged.txt: in the index with one more line than HEAD, the same
+	// line counts after each edit.
+	r.Write("staged.txt", "base\nstaged\n")
+	r.Add("staged.txt")
+	// unstaged.txt: modified in the working tree, one line swapped.
+	r.Write("unstaged.txt", "base\n")
+	r.Write("unstaged.txt", "Basex\n")
+	r.Write("untracked.txt", "one\n")
+
+	s := openSource(t, r, Scope{})
+	fingerprint := func() string {
+		t.Helper()
+		st, err := s.Stack(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Fingerprint
+	}
+	before := fingerprint()
+	if again := fingerprint(); again != before {
+		t.Fatal("the fingerprint changed in an unchanged repository")
+	}
+	for _, tc := range []struct{ name, path, old, new string }{
+		{"staged", "staged.txt", "base\nstaged\n", "base\nSTAGED\n"},
+		{"unstaged", "unstaged.txt", "Basex\n", "BASEX\n"},
+		{"untracked", "untracked.txt", "one\n", "ONE\n"},
+	} {
+		cur := fingerprint()
+		if tc.name == "staged" {
+			if err := os.WriteFile(r.Join(tc.path), []byte(tc.new), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r.Add(tc.path)
+		} else {
+			r.Write(tc.path, tc.new)
+		}
+		if after := fingerprint(); after == cur {
+			t.Errorf("an in-place edit of the %s path didn't change the fingerprint", tc.name)
+		}
+	}
+}
