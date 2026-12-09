@@ -169,7 +169,12 @@ func (h *Harness) Login() {
 	h.cookie = nil
 	req, _ := http.NewRequest("POST", h.UI+"/api/login", strings.NewReader(`{"code":"`+out.Code+`"}`))
 	req.Header.Set("Origin", h.UI)
-	resp, err := http.DefaultClient.Do(req)
+	// Its own connection each time, closed afterwards: a kept-alive one
+	// from before a restart was closed by the old daemon, and a request
+	// sent on it before that is noticed fails with EOF.
+	tr := &http.Transport{}
+	defer tr.CloseIdleConnections()
+	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
 		h.T.Fatal(err)
 	}
